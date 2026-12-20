@@ -207,20 +207,6 @@ async function handleSessionToken(req, res) {
   }
 
   const lang = body.lang === "en" ? "en" : "vi";
-  const voiceId = await resolveVoice(cfg, lang);
-  if (!voiceId) {
-    return sendJson(res, 500, {
-      error: "missing_voice",
-      message:
-        lang === "vi"
-          ? "Không tìm thấy giọng tiếng Việt trong tài khoản Anam. Hãy chọn hoặc tạo một giọng Việt trong Anam Lab rồi đặt VOICE_ID_VI."
-          : "Missing English voice. Set VOICE_ID_EN in the .env file.",
-    });
-  }
-
-  const userName = clean(body.name, 40);
-  const address = ADDRESS_TERMS.includes(body.address) ? body.address : "bác";
-
   // Hỏi Anam còn chỗ trống không (gói Free giới hạn số phiên chạy cùng lúc).
   try {
     const c = await fetch(`${ANAM_API_URL}/v1/sessions/concurrency`, {
@@ -250,6 +236,20 @@ async function handleSessionToken(req, res) {
       }
     }
   } catch { /* không kiểm tra được thì vẫn thử tạo phiên */ }
+
+  const voiceId = await resolveVoice(cfg, lang);
+  if (!voiceId) {
+    return sendJson(res, 500, {
+      error: "missing_voice",
+      message:
+        lang === "vi"
+          ? "Không tìm thấy giọng tiếng Việt trong tài khoản Anam. Hãy chọn hoặc tạo một giọng Việt trong Anam Lab rồi đặt VOICE_ID_VI."
+          : "Missing English voice. Set VOICE_ID_EN in the .env file.",
+    });
+  }
+
+  const userName = clean(body.name, 40);
+  const address = ADDRESS_TERMS.includes(body.address) ? body.address : "bác";
 
   const personaConfig = {
     name: cfg.personaName,
