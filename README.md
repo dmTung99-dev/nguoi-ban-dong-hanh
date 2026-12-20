@@ -37,7 +37,18 @@ node server.js
 
 Mở trình duyệt vào http://localhost:3000. Lần đầu trình duyệt sẽ hỏi quyền dùng micro, hãy bấm Cho phép.
 
-## 4. Đưa lên mạng bằng Vercel (miễn phí, không cần thẻ)
+## 4. Đưa lên mạng bằng Netlify (miễn phí, không cần thẻ)
+
+1. Đăng ký https://app.netlify.com/signup bằng GitHub.
+2. Bấm **Add new project → Import an existing project → GitHub**, chọn repo `nguoi-ban-dong-hanh`. Không cần chỉnh cấu hình build, vì file `netlify.toml` đã có sẵn.
+3. Ở mục **Environment variables**, thêm:
+   - `ANAM_API_KEY`: API key của Anam
+   - `ACCESS_CODE`: mã truy cập tự đặt
+4. Bấm **Deploy**. Xong thì gửi người thân đường dẫn dạng `https://ten-trang.netlify.app/?code=MA_TRUY_CAP`.
+
+Sửa biến môi trường xong phải vào **Deploys** và bấm **Trigger deploy** thì thay đổi mới có tác dụng.
+
+## 4b. Hoặc dùng Vercel (cần xác thực số điện thoại)
 
 1. Đăng ký https://vercel.com bằng GitHub (gói Hobby, miễn phí).
 2. Bấm **Add New… → Project**, chọn repo `nguoi-ban-dong-hanh`, bấm **Import**. Không cần chỉnh Build Settings, vì file `vercel.json` đã cấu hình sẵn.
