@@ -57,6 +57,11 @@ function sendJson(res, status, data) {
 }
 
 function readBody(req, limit = 10_000) {
+  // Trên Vercel, body đã được đọc sẵn vào req.body.
+  if ("body" in req) {
+    const b = req.body;
+    return Promise.resolve(typeof b === "string" ? b : JSON.stringify(b ?? {}));
+  }
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -249,25 +254,33 @@ function serveStatic(req, res) {
 }
 
 // ---------- Khởi động ----------
-const server = http.createServer(async (req, res) => {
-  const pathname = new URL(req.url, "http://x").pathname;
+// Xử lý mọi yêu cầu. Dùng chung cho server Node (máy tính, Render) và Vercel (api/index.js).
+async function handleRequest(req, res, { serveFiles = true } = {}) {
+  const url = new URL(req.url, "http://x");
+  let pathname = url.pathname;
+  const route = url.searchParams.get("route"); // Vercel chuyển /api/xxx thành /api?route=xxx
+  if (route) pathname = "/api/" + route;
   try {
     if (pathname === "/api/session-token" && req.method === "POST") return await handleSessionToken(req, res);
     if (pathname === "/api/config" && req.method === "GET") return handleConfig(req, res);
-    if (pathname === "/healthz") { res.writeHead(200); return res.end("ok"); }
-    if (req.method === "GET") return serveStatic(req, res);
-    res.writeHead(405);
+    if (pathname === "/healthz" || pathname === "/api/healthz") { res.writeHead(200); return res.end("ok"); }
+    if (serveFiles && req.method === "GET") return serveStatic(req, res);
+    res.writeHead(404);
     res.end();
   } catch (err) {
     console.error(err);
     sendJson(res, 500, { error: "server", message: "Có lỗi trên máy chủ." });
   }
-});
+}
 
-server.listen(PORT, () => {
-  const cfg = config();
-  console.log(`\n  Người Bạn Đồng Hành đang chạy tại:  http://localhost:${PORT}\n`);
-  if (!cfg.apiKey) console.log("  ⚠  Chưa có ANAM_API_KEY trong file .env");
-  if (!cfg.voices.vi) console.log("  ℹ  Chưa đặt VOICE_ID_VI – sẽ tự chọn một giọng tiếng Việt của Anam");
-  console.log("");
-});
+module.exports = { handleRequest };
+
+if (require.main === module) {
+  http.createServer((req, res) => handleRequest(req, res)).listen(PORT, () => {
+    const cfg = config();
+    console.log(`\n  Người Bạn Đồng Hành đang chạy tại:  http://localhost:${PORT}\n`);
+    if (!cfg.apiKey) console.log("  ⚠  Chưa có ANAM_API_KEY trong file .env");
+    if (!cfg.voices.vi) console.log("  ℹ  Chưa đặt VOICE_ID_VI – sẽ tự chọn một giọng tiếng Việt của Anam");
+    console.log("");
+  });
+}

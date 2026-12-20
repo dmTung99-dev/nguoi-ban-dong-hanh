@@ -37,7 +37,18 @@ node server.js
 
 Mở trình duyệt vào http://localhost:3000. Lần đầu trình duyệt sẽ hỏi quyền dùng micro, hãy bấm Cho phép.
 
-## 4. Đưa lên mạng bằng Render (miễn phí)
+## 4. Đưa lên mạng bằng Vercel (miễn phí, không cần thẻ)
+
+1. Đăng ký https://vercel.com bằng GitHub (gói Hobby, miễn phí).
+2. Bấm **Add New… → Project**, chọn repo `nguoi-ban-dong-hanh`, bấm **Import**. Không cần chỉnh Build Settings, vì file `vercel.json` đã cấu hình sẵn.
+3. Mở mục **Environment Variables**, thêm:
+   - `ANAM_API_KEY`: API key của Anam
+   - `ACCESS_CODE`: mã truy cập tự đặt, ví dụ `ba-lan-7Kq29x`
+4. Bấm **Deploy**. Xong thì gửi người thân đường dẫn dạng `https://ten-du-an.vercel.app/?code=ba-lan-7Kq29x`.
+
+Sửa biến môi trường xong phải vào **Deployments** và bấm **Redeploy** thì thay đổi mới có tác dụng.
+
+## 5. Hoặc dùng Render (cần thêm thẻ để xác minh)
 
 Không cần biết dùng git, làm hết trên trình duyệt. Trước khi làm, hãy chuẩn bị sẵn API key của Anam.
 
@@ -72,7 +83,7 @@ Mở đường dẫn này trên điện thoại hoặc máy tính bảng của �
 - Muốn đổi giọng, mã truy cập hay key: vào Render, chọn web của bạn, mở mục **Environment**, sửa rồi lưu. Render sẽ tự chạy lại.
 - Không có ai dùng được nếu không có mã đúng. Ngoài ra web tự giới hạn tối đa 20 phiên mỗi giờ (`MAX_SESSIONS_PER_HOUR`) để không tiêu hết số phút Anam.
 
-## 5. Tùy chỉnh
+## 6. Tùy chỉnh
 
 | Muốn đổi | Sửa ở đâu |
 |---|---|
@@ -80,7 +91,7 @@ Mở đường dẫn này trên điện thoại hoặc máy tính bảng của �
 | Tên AI, giọng, gương mặt, mô hình | `.env` |
 | Màu sắc, chữ trên giao diện | `public/index.html` |
 
-## 6. Gặp sự cố
+## 7. Gặp sự cố
 
 | Hiện tượng | Cách xử lý |
 |---|---|
