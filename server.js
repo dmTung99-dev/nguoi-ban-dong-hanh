@@ -40,12 +40,13 @@ function config() {
     apiKey: (process.env.ANAM_API_KEY || "").trim(),
     avatarId: process.env.AVATAR_ID || DEFAULTS.avatarId,
     // Nếu tự chọn avatar mà không ghi AVATAR_MODEL thì để Anam dùng phiên bản mặc định của avatar đó.
-    avatarModel: process.env.AVATAR_MODEL || (process.env.AVATAR_ID ? undefined : DEFAULTS.avatarModel),
+    avatarName: (process.env.AVATAR_NAME || "").trim(),
+    avatarModel: process.env.AVATAR_MODEL || (process.env.AVATAR_ID || process.env.AVATAR_NAME ? undefined : DEFAULTS.avatarModel),
     llmId: process.env.LLM_ID || DEFAULTS.llmId,
     personaName: process.env.PERSONA_NAME || "Mai",
     voices: {
       vi: (process.env.VOICE_ID_VI || "").trim(),
-      en: (process.env.VOICE_ID_EN || DEFAULTS.voiceEn).trim(),
+      en: (process.env.VOICE_ID_EN || "").trim(),
     },
   };
 }
@@ -106,12 +107,17 @@ function overLimit() {
   return recent.length >= MAX_SESSIONS_PER_HOUR;
 }
 
-// ---------- Tự chọn giọng tiếng Việt nếu chưa đặt VOICE_ID_VI ----------
-// Lấy danh sách giọng của Anam, chọn giọng có mã vùng VN (ưu tiên giọng nữ, đổi bằng VOICE_GENDER_VI=MALE).
-let autoVoice = { id: "", at: 0 };
-async function autoVietnameseVoice(apiKey) {
-  if (autoVoice.id && Date.now() - autoVoice.at < 6 * 3600_000) return autoVoice.id;
-  const want = (process.env.VOICE_GENDER_VI || "FEMALE").toUpperCase();
+// ---------- Tự chọn giọng nếu chưa đặt ID ----------
+// VOICE_GENDER=FEMALE (mặc định) hoặc MALE, nên đặt cho hợp với avatar.
+function voiceGender() {
+  return (process.env.VOICE_GENDER || process.env.VOICE_GENDER_VI || "FEMALE").trim().toUpperCase();
+}
+
+const voiceCache = {};
+async function autoVoice(apiKey, countries, gender) {
+  const key = countries.join(",") + "|" + gender;
+  const hit = voiceCache[key];
+  if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.id;
   const found = [];
   try {
     for (let page = 1; page <= 20; page++) {
@@ -120,18 +126,52 @@ async function autoVietnameseVoice(apiKey) {
       });
       if (!r.ok) break;
       const { data = [], meta = {} } = await r.json();
-      found.push(...data.filter((v) => String(v.country || "").toUpperCase() === "VN"));
+      found.push(...data.filter((v) => countries.includes(String(v.country || "").toUpperCase())));
       if (!meta.next || page >= (meta.lastPage || 1)) break;
     }
   } catch (e) {
     console.error("[Anam] Không lấy được danh sách giọng:", e.message);
   }
-  const pick = found.find((v) => v.gender === want) || found[0];
+  const pick = found.find((v) => String(v.gender).toUpperCase() === gender) || found[0];
   if (pick) {
-    autoVoice = { id: pick.id, at: Date.now() };
-    console.log(`[Anam] Tự chọn giọng tiếng Việt: ${pick.displayName} (${pick.id})`);
+    voiceCache[key] = { id: pick.id, at: Date.now() };
+    console.log(`[Anam] Tự chọn giọng ${countries.join("/")}: ${pick.displayName} (${pick.id})`);
   }
   return pick ? pick.id : "";
+}
+
+async function resolveVoice(cfg, lang) {
+  if (cfg.voices[lang]) return cfg.voices[lang];
+  const gender = voiceGender();
+  if (lang === "vi") return autoVoice(cfg.apiKey, ["VN"], gender);
+  if (gender === "FEMALE") return DEFAULTS.voiceEn; // giọng nữ mẫu của Anam
+  return (await autoVoice(cfg.apiKey, ["US", "GB"], gender)) || DEFAULTS.voiceEn;
+}
+
+// ---------- Chọn avatar theo tên (AVATAR_NAME), ví dụ: Layla, Bella, Kevin ----------
+const avatarCache = {};
+async function resolveAvatarByName(apiKey, name) {
+  const key = name.toLowerCase();
+  const hit = avatarCache[key];
+  if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.id;
+  try {
+    const url = new URL(`${ANAM_API_URL}/v1/avatars`);
+    url.searchParams.set("search", name);
+    url.searchParams.set("perPage", "50");
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${apiKey}` } });
+    if (r.ok) {
+      const { data = [] } = await r.json();
+      const pick = data.find((a) => String(a.displayName || "").toLowerCase() === key) || data[0];
+      if (pick) {
+        avatarCache[key] = { id: pick.id, at: Date.now() };
+        console.log(`[Anam] Dùng avatar ${pick.displayName}${pick.variantName ? " (" + pick.variantName + ")" : ""}: ${pick.id}`);
+        return pick.id;
+      }
+    }
+  } catch (e) {
+    console.error("[Anam] Không tìm được avatar:", e.message);
+  }
+  return "";
 }
 
 // ---------- API ----------
@@ -164,7 +204,7 @@ async function handleSessionToken(req, res) {
   }
 
   const lang = body.lang === "en" ? "en" : "vi";
-  const voiceId = cfg.voices[lang] || (lang === "vi" ? await autoVietnameseVoice(cfg.apiKey) : "");
+  const voiceId = await resolveVoice(cfg, lang);
   if (!voiceId) {
     return sendJson(res, 500, {
       error: "missing_voice",
@@ -200,7 +240,7 @@ async function handleSessionToken(req, res) {
 
   const personaConfig = {
     name: cfg.personaName,
-    avatarId: cfg.avatarId,
+    avatarId: (!process.env.AVATAR_ID && cfg.avatarName && (await resolveAvatarByName(cfg.apiKey, cfg.avatarName))) || cfg.avatarId,
     ...(cfg.avatarModel ? { avatarModel: cfg.avatarModel } : {}),
     voiceId,
     llmId: cfg.llmId,
@@ -239,7 +279,7 @@ function handleConfig(req, res) {
     accessOk: accessOk(req),
     hasApiKey: Boolean(cfg.apiKey),
     personaName: cfg.personaName,
-    languages: { vi: true, en: Boolean(cfg.voices.en) }, // tiếng Việt: tự chọn giọng nếu chưa đặt
+    languages: { vi: true, en: true }, // giọng được tự chọn nếu chưa đặt ID
   });
 }
 

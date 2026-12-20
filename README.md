@@ -99,7 +99,7 @@ Mở đường dẫn này trên điện thoại hoặc máy tính bảng của �
 | Muốn đổi | Sửa ở đâu |
 |---|---|
 | Tính cách, cách nói chuyện của AI | `prompts.js` |
-| Tên AI, giọng, gương mặt, mô hình | `.env` |
+| Tên AI, giọng, gương mặt, mô hình | `.env` (trên Netlify: mục Environment variables). Ví dụ gương mặt châu Á: `AVATAR_NAME=Layla` hoặc `Bella` (nữ), `Kevin` kèm `VOICE_GENDER=MALE` (nam) |
 | Màu sắc, chữ trên giao diện | `public/index.html` |
 
 ## 7. Gặp sự cố
