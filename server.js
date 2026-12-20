@@ -124,7 +124,10 @@ async function autoVoice(apiKey, countries, gender) {
       const r = await fetch(`${ANAM_API_URL}/v1/voices?page=${page}&perPage=100`, {
         headers: { Authorization: `Bearer ${apiKey}` },
       });
-      if (!r.ok) break;
+      if (!r.ok) {
+        console.error(`[Anam] Không lấy được danh sách giọng: HTTP ${r.status}`);
+        break;
+      }
       const { data = [], meta = {} } = await r.json();
       found.push(...data.filter((v) => countries.includes(String(v.country || "").toUpperCase())));
       if (!meta.next || page >= (meta.lastPage || 1)) break;
@@ -223,6 +226,16 @@ async function handleSessionToken(req, res) {
     const c = await fetch(`${ANAM_API_URL}/v1/sessions/concurrency`, {
       headers: { Authorization: `Bearer ${cfg.apiKey}` },
     });
+    if (c.status === 401 || c.status === 403) {
+      console.error(`[Anam] API key bị từ chối (${c.status}) khi kiểm tra chỗ trống`);
+      return sendJson(res, 502, {
+        error: "bad_api_key",
+        message:
+          lang === "vi"
+            ? "API key của Anam không đúng hoặc đã bị xóa. Người quản lý cần tạo key mới trong Anam Lab rồi cập nhật ANAM_API_KEY."
+            : "The Anam API key is invalid or was deleted. Please create a new key in Anam Lab and update ANAM_API_KEY.",
+      });
+    }
     if (c.ok) {
       const st = await c.json();
       if (st && st.canStartSession === false) {
