@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: nguoi-ban-dong-hanh
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: echo "Không cần cài thư viện"
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: ANAM_API_KEY
+        sync: false
+      - key: ACCESS_CODE
+        sync: false
+      - key: PERSONA_NAME
+        value: Mai
+      - key: MAX_SESSIONS_PER_HOUR
+        value: "20"

@@ -1,0 +1,15 @@
+{
+  "name": "nguoi-ban-dong-hanh",
+  "version": "1.0.0",
+  "description": "Web trò chuyện bằng giọng nói với AI (Anam) dành cho người lớn tuổi, tiếng Việt và tiếng Anh",
+  "main": "server.js",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "voices": "node list-voices.js",
+    "avatars": "node list-avatars.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

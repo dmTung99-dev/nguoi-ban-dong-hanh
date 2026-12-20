@@ -1,0 +1,273 @@
+// Người Bạn Đồng Hành – server nhỏ giữ API key của Anam và cấp session token cho trình duyệt.
+// Không cần cài thư viện: chỉ cần Node.js 18 trở lên. Chạy:  node server.js
+
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const { buildSystemPrompt } = require("./prompts");
+
+// ---------- Đọc file .env (không cần thư viện dotenv) ----------
+function loadEnv(file) {
+  if (!fs.existsSync(file)) return;
+  for (const raw of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const i = line.indexOf("=");
+    if (i === -1) continue;
+    const key = line.slice(0, i).trim();
+    let val = line.slice(i + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (!(key in process.env)) process.env[key] = val;
+  }
+}
+loadEnv(path.join(__dirname, ".env"));
+
+const PORT = Number(process.env.PORT || 3000);
+const ANAM_API_URL = process.env.ANAM_API_URL || "https://api.anam.ai";
+
+// Giá trị mặc định lấy từ tài liệu Anam (avatar "Liv", mô hình GPT OSS 120B).
+const DEFAULTS = {
+  avatarId: "071b0286-4cce-4808-bee2-e642f1062de3",
+  avatarModel: "cara-4.1-express",
+  voiceEn: "de23e340-1416-4dd8-977d-065a7ca11697",
+  llmId: "a7cf662c-2ace-4de1-a21e-ef0fbf144bb7",
+};
+
+function config() {
+  return {
+    apiKey: (process.env.ANAM_API_KEY || "").trim(),
+    avatarId: process.env.AVATAR_ID || DEFAULTS.avatarId,
+    // Nếu tự chọn avatar mà không ghi AVATAR_MODEL thì để Anam dùng phiên bản mặc định của avatar đó.
+    avatarModel: process.env.AVATAR_MODEL || (process.env.AVATAR_ID ? undefined : DEFAULTS.avatarModel),
+    llmId: process.env.LLM_ID || DEFAULTS.llmId,
+    personaName: process.env.PERSONA_NAME || "Mai",
+    voices: {
+      vi: (process.env.VOICE_ID_VI || "").trim(),
+      en: (process.env.VOICE_ID_EN || DEFAULTS.voiceEn).trim(),
+    },
+  };
+}
+
+// ---------- Tiện ích ----------
+function sendJson(res, status, data) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(data));
+}
+
+function readBody(req, limit = 10_000) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(new Error("Body too large"));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+// Chỉ cho phép các giá trị ngắn, an toàn đưa vào prompt.
+function clean(text, max) {
+  return String(text || "")
+    .replace(/[\u0000-\u001f<>{}\[\]`]/g, "")
+    .trim()
+    .slice(0, max);
+}
+
+const ADDRESS_TERMS = ["bác", "ông", "bà", "cô", "chú", "anh", "chị"];
+
+// ---------- Mã truy cập: chỉ ai có đường dẫn chứa ?code=... mới dùng được ----------
+const crypto = require("crypto");
+function accessOk(req) {
+  const expected = (process.env.ACCESS_CODE || "").trim();
+  if (!expected) return true; // không đặt mã thì ai cũng dùng được
+  const given = String(req.headers["x-access-code"] || "");
+  const a = Buffer.from(given), b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// ---------- Giới hạn số phiên mỗi giờ (bảo vệ số phút của gói Anam) ----------
+const MAX_SESSIONS_PER_HOUR = Number(process.env.MAX_SESSIONS_PER_HOUR || 20);
+const recent = []; // thời điểm các phiên đã tạo
+function overLimit() {
+  const cutoff = Date.now() - 3600_000;
+  while (recent.length && recent[0] < cutoff) recent.shift();
+  return recent.length >= MAX_SESSIONS_PER_HOUR;
+}
+
+// ---------- Tự chọn giọng tiếng Việt nếu chưa đặt VOICE_ID_VI ----------
+// Lấy danh sách giọng của Anam, chọn giọng có mã vùng VN (ưu tiên giọng nữ, đổi bằng VOICE_GENDER_VI=MALE).
+let autoVoice = { id: "", at: 0 };
+async function autoVietnameseVoice(apiKey) {
+  if (autoVoice.id && Date.now() - autoVoice.at < 6 * 3600_000) return autoVoice.id;
+  const want = (process.env.VOICE_GENDER_VI || "FEMALE").toUpperCase();
+  const found = [];
+  try {
+    for (let page = 1; page <= 20; page++) {
+      const r = await fetch(`${ANAM_API_URL}/v1/voices?page=${page}&perPage=100`, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+      });
+      if (!r.ok) break;
+      const { data = [], meta = {} } = await r.json();
+      found.push(...data.filter((v) => String(v.country || "").toUpperCase() === "VN"));
+      if (!meta.next || page >= (meta.lastPage || 1)) break;
+    }
+  } catch (e) {
+    console.error("[Anam] Không lấy được danh sách giọng:", e.message);
+  }
+  const pick = found.find((v) => v.gender === want) || found[0];
+  if (pick) {
+    autoVoice = { id: pick.id, at: Date.now() };
+    console.log(`[Anam] Tự chọn giọng tiếng Việt: ${pick.displayName} (${pick.id})`);
+  }
+  return pick ? pick.id : "";
+}
+
+// ---------- API ----------
+async function handleSessionToken(req, res) {
+  const cfg = config();
+  if (!accessOk(req)) {
+    return sendJson(res, 403, {
+      error: "bad_code",
+      message: "Đường dẫn chưa đúng. Hãy nhờ người thân gửi lại đường dẫn đầy đủ.",
+    });
+  }
+  if (overLimit()) {
+    return sendJson(res, 429, {
+      error: "too_many",
+      message: "Vừa rồi đã trò chuyện nhiều lần. Hãy nghỉ một lát rồi quay lại sau nhé.",
+    });
+  }
+  if (!cfg.apiKey) {
+    return sendJson(res, 500, {
+      error: "missing_api_key",
+      message: "Chưa có ANAM_API_KEY. Hãy mở file .env và dán API key của Anam vào.",
+    });
+  }
+
+  let body = {};
+  try {
+    body = JSON.parse((await readBody(req)) || "{}");
+  } catch {
+    return sendJson(res, 400, { error: "bad_request", message: "Dữ liệu gửi lên không hợp lệ." });
+  }
+
+  const lang = body.lang === "en" ? "en" : "vi";
+  const voiceId = cfg.voices[lang] || (lang === "vi" ? await autoVietnameseVoice(cfg.apiKey) : "");
+  if (!voiceId) {
+    return sendJson(res, 500, {
+      error: "missing_voice",
+      message:
+        lang === "vi"
+          ? "Không tìm thấy giọng tiếng Việt trong tài khoản Anam. Hãy chọn hoặc tạo một giọng Việt trong Anam Lab rồi đặt VOICE_ID_VI."
+          : "Missing English voice. Set VOICE_ID_EN in the .env file.",
+    });
+  }
+
+  const userName = clean(body.name, 40);
+  const address = ADDRESS_TERMS.includes(body.address) ? body.address : "bác";
+
+  const personaConfig = {
+    name: cfg.personaName,
+    avatarId: cfg.avatarId,
+    ...(cfg.avatarModel ? { avatarModel: cfg.avatarModel } : {}),
+    voiceId,
+    llmId: cfg.llmId,
+    languageCode: lang,
+    systemPrompt: buildSystemPrompt({ lang, personaName: cfg.personaName, userName, address }),
+  };
+
+  try {
+    const r = await fetch(`${ANAM_API_URL}/v1/auth/session-token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify({ personaConfig }),
+    });
+    const text = await r.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch { /* không phải JSON */ }
+
+    if (!r.ok || !data.sessionToken) {
+      console.error(`[Anam] Lỗi ${r.status}:`, text.slice(0, 500));
+      let message = "Không kết nối được với Anam. Vui lòng thử lại sau.";
+      if (r.status === 401 || r.status === 403) message = "API key của Anam không đúng hoặc đã hết hạn.";
+      if (r.status === 402 || r.status === 429) message = "Đã hết số phút miễn phí hoặc đang dùng quá nhiều. Hãy thử lại sau.";
+      return sendJson(res, 502, { error: "anam_error", status: r.status, message });
+    }
+    recent.push(Date.now());
+    return sendJson(res, 200, { sessionToken: data.sessionToken });
+  } catch (err) {
+    console.error("[Anam] Không gọi được API:", err.message);
+    return sendJson(res, 502, { error: "network", message: "Máy chủ không kết nối được Internet tới Anam." });
+  }
+}
+
+function handleConfig(req, res) {
+  const cfg = config();
+  sendJson(res, 200, {
+    accessOk: accessOk(req),
+    hasApiKey: Boolean(cfg.apiKey),
+    personaName: cfg.personaName,
+    languages: { vi: true, en: Boolean(cfg.voices.en) }, // tiếng Việt: tự chọn giọng nếu chưa đặt
+  });
+}
+
+// ---------- Phục vụ file tĩnh ----------
+const PUBLIC_DIR = path.join(__dirname, "public");
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".webmanifest": "application/manifest+json",
+};
+
+function serveStatic(req, res) {
+  const urlPath = decodeURIComponent(new URL(req.url, "http://x").pathname);
+  const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
+  const file = path.normalize(path.join(PUBLIC_DIR, rel));
+  if (!file.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    return res.end("Forbidden");
+  }
+  fs.readFile(file, (err, data) => {
+    if (err) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      return res.end("Không tìm thấy");
+    }
+    res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream" });
+    res.end(data);
+  });
+}
+
+// ---------- Khởi động ----------
+const server = http.createServer(async (req, res) => {
+  const pathname = new URL(req.url, "http://x").pathname;
+  try {
+    if (pathname === "/api/session-token" && req.method === "POST") return await handleSessionToken(req, res);
+    if (pathname === "/api/config" && req.method === "GET") return handleConfig(req, res);
+    if (pathname === "/healthz") { res.writeHead(200); return res.end("ok"); }
+    if (req.method === "GET") return serveStatic(req, res);
+    res.writeHead(405);
+    res.end();
+  } catch (err) {
+    console.error(err);
+    sendJson(res, 500, { error: "server", message: "Có lỗi trên máy chủ." });
+  }
+});
+
+server.listen(PORT, () => {
+  const cfg = config();
+  console.log(`\n  Người Bạn Đồng Hành đang chạy tại:  http://localhost:${PORT}\n`);
+  if (!cfg.apiKey) console.log("  ⚠  Chưa có ANAM_API_KEY trong file .env");
+  if (!cfg.voices.vi) console.log("  ℹ  Chưa đặt VOICE_ID_VI – sẽ tự chọn một giọng tiếng Việt của Anam");
+  console.log("");
+});

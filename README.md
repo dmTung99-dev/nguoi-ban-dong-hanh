@@ -1,0 +1,94 @@
+# Người Bạn Đồng Hành
+
+Web trò chuyện bằng giọng nói với một người bạn AI có gương mặt (avatar của Anam), dành cho người lớn tuổi. Hỗ trợ tiếng Việt và tiếng Anh.
+
+- Chữ to, nút to, có nút tăng giảm cỡ chữ
+- Chọn cách xưng hô: Bác, Ông, Bà, Cô, Chú (AI tự xưng "cháu")
+- Nút tắt/bật micro, nút kết thúc, phụ đề lời nói có thể bật tắt
+- AI được dặn: lắng nghe, kiên nhẫn, nói câu ngắn, nhắc gọi 115 khi có dấu hiệu nguy hiểm, cảnh báo lừa đảo, nói thật mình là AI
+- API key được giữ ở server, không lộ ra trình duyệt
+
+## 1. Cần có
+
+- Node.js phiên bản 18 trở lên (tải ở https://nodejs.org). Không cần cài thêm thư viện nào.
+- Tài khoản Anam (gói Free có 30 phút mỗi tháng): https://lab.anam.ai
+
+## 2. Cài đặt
+
+1. Đổi tên file `.env.example` thành `.env`.
+2. Vào Anam Lab, tạo API key, dán vào dòng `ANAM_API_KEY=` trong file `.env`.
+3. Tìm giọng tiếng Việt:
+   ```
+   node list-voices.js
+   ```
+   Chép ID của giọng Việt (mục VN) vào dòng `VOICE_ID_VI=`.
+   Nếu không thấy giọng Việt nào, chạy `node list-voices.js all` hoặc xem Voice Gallery trong Anam Lab. Bạn cũng có thể tự nhân bản (clone) một giọng tiếng Việt trong Anam Lab.
+4. (Không bắt buộc) Chọn gương mặt khác:
+   ```
+   node list-avatars.js
+   ```
+   Chép ID vào `AVATAR_ID=`. Nên chọn giọng nữ nếu avatar là nữ và ngược lại, và đặt `PERSONA_NAME` cho hợp.
+
+## 3. Chạy
+
+```
+node server.js
+```
+
+Mở trình duyệt vào http://localhost:3000. Lần đầu trình duyệt sẽ hỏi quyền dùng micro, hãy bấm Cho phép.
+
+## 4. Đưa lên mạng bằng Render (miễn phí)
+
+Không cần biết dùng git, làm hết trên trình duyệt. Trước khi làm, hãy chuẩn bị sẵn API key của Anam.
+
+**Bước 1: Đưa mã nguồn lên GitHub**
+1. Tạo tài khoản ở https://github.com nếu chưa có.
+2. Bấm dấu **+** ở góc trên bên phải, chọn **New repository**. Đặt tên `nguoi-ban-dong-hanh`, chọn **Private**, rồi bấm **Create repository**.
+3. Trên trang vừa tạo, bấm **uploading an existing file**. Kéo thả **tất cả file bên trong** thư mục `nguoi-ban-dong-hanh`, gồm cả thư mục `public`. **Không** kéo file `.env`.
+4. Bấm **Commit changes**.
+
+**Bước 2: Tạo web trên Render**
+1. Vào https://render.com, đăng nhập bằng tài khoản GitHub.
+2. Bấm **New +** rồi chọn **Blueprint**, chọn repo `nguoi-ban-dong-hanh`. Render tự đọc file `render.yaml`, trong đó đã chọn sẵn máy chủ Singapore, gần Việt Nam.
+3. Render sẽ hỏi giá trị cho các biến:
+   - `ANAM_API_KEY`: API key của Anam
+   - `ACCESS_CODE`: một mã khó đoán do bạn tự đặt, ví dụ `ba-lan-7Kq29x`
+
+   Giọng tiếng Việt được server tự chọn. Muốn đổi giọng thì thêm `VOICE_ID_VI` (hoặc `VOICE_GENDER_VI=MALE`) ở mục **Environment** sau khi tạo xong.
+4. Bấm **Apply**. Chờ vài phút, đến khi trạng thái hiện **Live**.
+
+**Bước 3: Gửi đường dẫn cho người thân**
+
+Render cho bạn một địa chỉ dạng `https://nguoi-ban-dong-hanh-xxxx.onrender.com`. Đường dẫn gửi đi phải có thêm mã truy cập ở cuối:
+
+```
+https://nguoi-ban-dong-hanh-xxxx.onrender.com/?code=ba-lan-7Kq29x
+```
+
+Mở đường dẫn này trên điện thoại hoặc máy tính bảng của ông bà, rồi **thêm vào màn hình chính** để lần sau chỉ cần chạm vào biểu tượng. Trên Chrome Android: nút ⋮ → Thêm vào màn hình chính. Trên Safari iPhone: nút Chia sẻ → Thêm vào MH chính.
+
+**Lưu ý về gói miễn phí của Render**
+- Nếu 15 phút không có ai dùng, web sẽ tạm ngủ. Lần mở tiếp theo phải chờ khoảng 1 phút mới hiện trang. Muốn web luôn sẵn sàng thì nâng lên gói trả phí của Render.
+- Muốn đổi giọng, mã truy cập hay key: vào Render, chọn web của bạn, mở mục **Environment**, sửa rồi lưu. Render sẽ tự chạy lại.
+- Không có ai dùng được nếu không có mã đúng. Ngoài ra web tự giới hạn tối đa 20 phiên mỗi giờ (`MAX_SESSIONS_PER_HOUR`) để không tiêu hết số phút Anam.
+
+## 5. Tùy chỉnh
+
+| Muốn đổi | Sửa ở đâu |
+|---|---|
+| Tính cách, cách nói chuyện của AI | `prompts.js` |
+| Tên AI, giọng, gương mặt, mô hình | `.env` |
+| Màu sắc, chữ trên giao diện | `public/index.html` |
+
+## 6. Gặp sự cố
+
+| Hiện tượng | Cách xử lý |
+|---|---|
+| Nút bị mờ, có thông báo "Cần cài đặt thêm" | Kiểm tra `ANAM_API_KEY` và `VOICE_ID_VI` trong `.env`, rồi chạy lại `node server.js` |
+| "API key không đúng" | Tạo lại key trong Anam Lab |
+| "Đã hết số phút miễn phí" | Gói Free có 30 phút/tháng, chờ tháng sau hoặc nâng gói |
+| AI nghe tiếng Việt không đúng | Đảm bảo đang bấm nút "Trò chuyện bằng Tiếng Việt"; server gửi `languageCode: "vi"` cho Anam |
+| AI nói tiếng Việt bị lơ lớ | Đổi `VOICE_ID_VI` sang giọng Việt khác |
+| Không có tiếng hoặc micro | Kiểm tra quyền micro của trình duyệt (biểu tượng ổ khóa cạnh địa chỉ web) và âm lượng máy |
+
+Đây là trợ lý AI, không thay thế bác sĩ, chuyên gia tâm lý hay người thân.
