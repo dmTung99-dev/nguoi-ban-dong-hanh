@@ -538,7 +538,38 @@
   function releaseScreen() { try { wakeLock && wakeLock.release(); } catch {} wakeLock = null; }
 
   // ---------- Bắt đầu ----------
+  let starting = false;
+
+  // Đổi lỗi kỹ thuật thành lời dễ hiểu.
+  function friendlyError(msg) {
+    const m = String(msg || "");
+    if (/concurren|limit reached|too many/i.test(m)) {
+      return lang === "vi"
+        ? "Đang có một cuộc trò chuyện khác chưa kết thúc (có thể trên máy khác hoặc tab khác). Hãy đóng các tab khác, chờ khoảng 1–2 phút rồi thử lại."
+        : "Another conversation is still running (maybe on another device or tab). Please close other tabs, wait 1–2 minutes and try again.";
+    }
+    return m;
+  }
+
+  // Xin quyền micro trước, để không mở phiên Anam khi máy không có micro.
+  async function checkMic() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((tr) => tr.stop());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function start(selectedLang) {
+    if (starting || client) return; // tránh bấm hai lần tạo hai phiên
+    starting = true;
+    try { await startInner(selectedLang); } finally { starting = false; }
+  }
+
+  async function startInner(selectedLang) {
     lang = selectedLang;
     ending = false; personaSpoke = false; history = []; live = null;
     localizeCallScreen();
@@ -549,6 +580,10 @@
     $("icon-mic").classList.remove("hidden"); $("icon-mic-off").classList.add("hidden");
     renderTranscript();
     show("call");
+
+    $("loading-text").textContent = t().micAsk;
+    if (!(await checkMic())) return showEnd(t().micDeniedTitle, t().micDeniedText);
+    $("loading-text").textContent = t().connecting;
 
     let sessionToken;
     try {
@@ -624,7 +659,7 @@
     } catch (err) {
       console.error(err);
       cleanup();
-      showEnd(t().errorTitle, (err && err.message) || "");
+      showEnd(t().errorTitle, friendlyError(err && err.message));
     }
   }
 

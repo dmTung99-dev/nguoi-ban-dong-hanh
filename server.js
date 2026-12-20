@@ -178,6 +178,26 @@ async function handleSessionToken(req, res) {
   const userName = clean(body.name, 40);
   const address = ADDRESS_TERMS.includes(body.address) ? body.address : "bác";
 
+  // Hỏi Anam còn chỗ trống không (gói Free giới hạn số phiên chạy cùng lúc).
+  try {
+    const c = await fetch(`${ANAM_API_URL}/v1/sessions/concurrency`, {
+      headers: { Authorization: `Bearer ${cfg.apiKey}` },
+    });
+    if (c.ok) {
+      const st = await c.json();
+      if (st && st.canStartSession === false) {
+        const wait = Number(st.estimatedWaitSeconds) > 0 ? Math.ceil(st.estimatedWaitSeconds / 60) : 2;
+        return sendJson(res, 429, {
+          error: "busy",
+          message:
+            lang === "vi"
+              ? `Đang có một cuộc trò chuyện khác chưa kết thúc (có thể trên máy khác hoặc tab khác). Hãy chờ khoảng ${wait} phút rồi thử lại.`
+              : `Another conversation is still running. Please wait about ${wait} minute(s) and try again.`,
+        });
+      }
+    }
+  } catch { /* không kiểm tra được thì vẫn thử tạo phiên */ }
+
   const personaConfig = {
     name: cfg.personaName,
     avatarId: cfg.avatarId,
