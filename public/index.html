@@ -103,6 +103,7 @@
   }
   .chip[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
   .row-gap { margin-top: 1.3rem; }
+  #region-chips .chip { flex: 1 1 0; min-width: max-content; padding: 0 0.6rem; font-size: 1rem; }
 
   .lang-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1.4rem; }
   @media (max-width: 640px) { .lang-buttons { grid-template-columns: 1fr; } }
@@ -264,6 +265,15 @@
           </div>
         </div>
 
+        <div class="row-gap">
+          <span class="field-label" id="region-label">Giọng miền nào? <span class="hint">(khi nói tiếng Việt)</span></span>
+          <div class="chips" role="radiogroup" aria-labelledby="region-label" id="region-chips">
+            <button class="chip" data-value="bac" aria-pressed="true" aria-label="Giọng miền Bắc">Bắc</button>
+            <button class="chip" data-value="trung" aria-pressed="false" aria-label="Giọng miền Trung">Trung</button>
+            <button class="chip" data-value="nam" aria-pressed="false" aria-label="Giọng miền Nam">Nam</button>
+          </div>
+        </div>
+
         <div class="lang-buttons">
           <button class="big-btn btn-vi" id="start-vi">
             Trò chuyện bằng Tiếng Việt
@@ -417,6 +427,14 @@
   function applyAddress() { chips.forEach((c) => c.setAttribute("aria-pressed", String(c.dataset.value === address))); }
   chips.forEach((c) => c.addEventListener("click", () => { address = c.dataset.value; store.set("address", address); applyAddress(); }));
   applyAddress();
+
+  // ---------- Giọng vùng miền ----------
+  let region = store.get("region", "bac");
+  if (!["bac", "trung", "nam"].includes(region)) region = "bac";
+  const regionChips = [...document.querySelectorAll("#region-chips .chip")];
+  function applyRegion() { regionChips.forEach((c) => c.setAttribute("aria-pressed", String(c.dataset.value === region))); }
+  regionChips.forEach((c) => c.addEventListener("click", () => { region = c.dataset.value; store.set("region", region); applyRegion(); }));
+  applyRegion();
 
   // ---------- Mã truy cập (từ đường dẫn ?code=...) ----------
   const urlCode = new URLSearchParams(location.search).get("code");
@@ -590,7 +608,7 @@
       const r = await fetch("/api/session-token", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
-        body: JSON.stringify({ lang, name: nameInput.value.trim(), address }),
+        body: JSON.stringify({ lang, name: nameInput.value.trim(), address, region }),
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok || !data.sessionToken) throw new Error(data.message || "Không lấy được phiên trò chuyện.");

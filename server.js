@@ -113,14 +113,13 @@ function voiceGender() {
   return (process.env.VOICE_GENDER || process.env.VOICE_GENDER_VI || "FEMALE").trim().toUpperCase();
 }
 
-const voiceCache = {};
-async function autoVoice(apiKey, countries, gender) {
-  const key = countries.join(",") + "|" + gender;
-  const hit = voiceCache[key];
-  if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.id;
-  const found = [];
+// Lấy toàn bộ danh sách giọng trong tài khoản Anam (gồm cả giọng bạn tự thêm), lưu tạm 10 phút.
+let voiceList = { at: 0, data: null, key: "" };
+async function listVoices(apiKey) {
+  if (voiceList.data && voiceList.key === apiKey && Date.now() - voiceList.at < 10 * 60_000) return voiceList.data;
+  const all = [];
   try {
-    for (let page = 1; page <= 20; page++) {
+    for (let page = 1; page <= 30; page++) {
       const r = await fetch(`${ANAM_API_URL}/v1/voices?page=${page}&perPage=100`, {
         headers: { Authorization: `Bearer ${apiKey}` },
       });
@@ -129,21 +128,61 @@ async function autoVoice(apiKey, countries, gender) {
         break;
       }
       const { data = [], meta = {} } = await r.json();
-      found.push(...data.filter((v) => countries.includes(String(v.country || "").toUpperCase())));
+      all.push(...data);
       if (!meta.next || page >= (meta.lastPage || 1)) break;
     }
   } catch (e) {
     console.error("[Anam] Không lấy được danh sách giọng:", e.message);
   }
+  if (all.length) voiceList = { at: Date.now(), data: all, key: apiKey };
+  return all;
+}
+
+async function autoVoice(apiKey, countries, gender) {
+  const found = (await listVoices(apiKey)).filter((v) => countries.includes(String(v.country || "").toUpperCase()));
   const pick = found.find((v) => String(v.gender).toUpperCase() === gender) || found[0];
-  if (pick) {
-    voiceCache[key] = { id: pick.id, at: Date.now() };
-    console.log(`[Anam] Tự chọn giọng ${countries.join("/")}: ${pick.displayName} (${pick.id})`);
-  }
+  if (pick) console.log(`[Anam] Tự chọn giọng ${countries.join("/")}: ${pick.displayName} (${pick.id})`);
   return pick ? pick.id : "";
 }
 
-async function resolveVoice(cfg, lang) {
+// ---------- Giọng tiếng Việt theo vùng miền ----------
+// Ưu tiên biến VOICE_ID_VI_BAC / _TRUNG / _NAM. Nếu chưa đặt, tự tìm trong tài khoản Anam
+// giọng đã nhập từ ElevenLabs (theo ID ElevenLabs hoặc theo tên giọng).
+const REGIONS = {
+  bac: { env: "VOICE_ID_VI_BAC", eleven: "558B1EcdabtcSdleer40", names: ["thao"] },
+  trung: { env: "VOICE_ID_VI_TRUNG", eleven: "deC6NEXcbavaVWbzjgzb", names: ["phuong"] },
+  nam: { env: "VOICE_ID_VI_NAM", eleven: "WFDoCi084FlAxSbpBEfC", names: ["saigon lily", "lily"] },
+};
+
+const plain = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase();
+
+const regionCache = {};
+async function regionVoice(apiKey, region) {
+  const r = REGIONS[region];
+  if (!r) return "";
+  const fromEnv = (process.env[r.env] || "").trim();
+  if (fromEnv) return fromEnv;
+  const hit = regionCache[region];
+  if (hit && hit.key === apiKey && Date.now() - hit.at < 10 * 60_000) return hit.id;
+
+  const voices = await listVoices(apiKey);
+  const pick =
+    voices.find((v) => JSON.stringify(v).includes(r.eleven)) ||
+    voices.find((v) => r.names.some((n) => plain(v.displayName || v.name).includes(n)) && String(v.country || "").toUpperCase() !== "US");
+  if (pick) {
+    regionCache[region] = { id: pick.id, at: Date.now(), key: apiKey };
+    console.log(`[Anam] Giọng miền ${region}: ${pick.displayName || pick.name} (${pick.id})`);
+    return pick.id;
+  }
+  console.error(`[Anam] Chưa tìm thấy giọng miền ${region}. Hãy đặt ${r.env} trên Netlify.`);
+  return "";
+}
+
+async function resolveVoice(cfg, lang, region) {
+  if (lang === "vi" && region) {
+    const id = await regionVoice(cfg.apiKey, region);
+    if (id) return id;
+  }
   if (cfg.voices[lang]) return cfg.voices[lang];
   const gender = voiceGender();
   if (lang === "vi") return autoVoice(cfg.apiKey, ["VN"], gender);
@@ -237,7 +276,8 @@ async function handleSessionToken(req, res) {
     }
   } catch { /* không kiểm tra được thì vẫn thử tạo phiên */ }
 
-  const voiceId = await resolveVoice(cfg, lang);
+  const region = REGIONS[body.region] ? body.region : "";
+  const voiceId = await resolveVoice(cfg, lang, region);
   if (!voiceId) {
     return sendJson(res, 500, {
       error: "missing_voice",
@@ -258,7 +298,7 @@ async function handleSessionToken(req, res) {
     voiceId,
     llmId: cfg.llmId,
     languageCode: lang,
-    systemPrompt: buildSystemPrompt({ lang, personaName: cfg.personaName, userName, address }),
+    systemPrompt: buildSystemPrompt({ lang, personaName: cfg.personaName, userName, address, region }),
   };
 
   try {
