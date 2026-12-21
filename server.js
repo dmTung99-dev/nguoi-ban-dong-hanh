@@ -149,9 +149,10 @@ async function autoVoice(apiKey, countries, gender) {
 // Ưu tiên biến VOICE_ID_VI_BAC / _TRUNG / _NAM. Nếu chưa đặt, tự tìm trong tài khoản Anam
 // giọng đã nhập từ ElevenLabs (theo ID ElevenLabs hoặc theo tên giọng).
 const REGIONS = {
-  bac: { env: "VOICE_ID_VI_BAC", eleven: "558B1EcdabtcSdleer40", names: ["thao"] },
-  trung: { env: "VOICE_ID_VI_TRUNG", eleven: "deC6NEXcbavaVWbzjgzb", names: ["phuong"] },
-  nam: { env: "VOICE_ID_VI_NAM", eleven: "WFDoCi084FlAxSbpBEfC", names: ["saigon lily", "lily"] },
+  // Thứ tự ưu tiên: giọng đứng trước được chọn nếu tài khoản có nhiều giọng cùng miền.
+  bac: { env: "VOICE_ID_VI_BAC", eleven: ["hmFd9o2cAm591QXCRbgD", "558B1EcdabtcSdleer40"], names: ["hien anh", "thao"] },
+  trung: { env: "VOICE_ID_VI_TRUNG", eleven: ["QocxxnxEa0x8mrL2d4VT", "deC6NEXcbavaVWbzjgzb"], names: ["zara", "phuong"] },
+  nam: { env: "VOICE_ID_VI_NAM", eleven: ["WFDoCi084FlAxSbpBEfC", "Na15FlRRkMEDtEW4nVVP"], names: ["saigon lily", "lily", "thanh ngoc"] },
 };
 
 const plain = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase();
@@ -166,9 +167,17 @@ async function regionVoice(apiKey, region) {
   if (hit && hit.key === apiKey && Date.now() - hit.at < 10 * 60_000) return hit.id;
 
   const voices = await listVoices(apiKey);
-  const pick =
-    voices.find((v) => JSON.stringify(v).includes(r.eleven)) ||
-    voices.find((v) => r.names.some((n) => plain(v.displayName || v.name).includes(n)) && String(v.country || "").toUpperCase() !== "US");
+  let pick = null;
+  for (const id of r.eleven) {
+    pick = voices.find((v) => JSON.stringify(v).includes(id));
+    if (pick) break;
+  }
+  if (!pick) {
+    for (const n of r.names) {
+      pick = voices.find((v) => plain(v.displayName || v.name).includes(n) && String(v.country || "").toUpperCase() !== "US");
+      if (pick) break;
+    }
+  }
   if (pick) {
     regionCache[region] = { id: pick.id, at: Date.now(), key: apiKey };
     console.log(`[Anam] Giọng miền ${region}: ${pick.displayName || pick.name} (${pick.id})`);
