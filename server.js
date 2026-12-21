@@ -307,6 +307,12 @@ async function handleSessionToken(req, res) {
     voiceId,
     llmId: cfg.llmId,
     languageCode: lang,
+    voiceDetectionOptions: {
+      // Lọc ồn và làm rõ giọng phía Anam (mặc định 0.8). "Mạnh" dùng mức cao nhất.
+      speechEnhancementLevel: body.noise === "strong" ? 1 : 0.9,
+      // Chờ người lớn tuổi nói xong hẳn rồi mới đáp (mặc định 0.5, thấp hơn = kiên nhẫn hơn).
+      endOfSpeechSensitivity: Number(process.env.END_OF_SPEECH_SENSITIVITY || 0.4),
+    },
     systemPrompt: buildSystemPrompt({ lang, personaName: cfg.personaName, userName, address, region }),
   };
 

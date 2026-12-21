@@ -103,7 +103,7 @@
   }
   .chip[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
   .row-gap { margin-top: 1.3rem; }
-  #region-chips .chip { flex: 1 1 0; min-width: max-content; padding: 0 0.6rem; font-size: 1rem; }
+  #region-chips .chip, #noise-chips .chip { flex: 1 1 0; min-width: max-content; padding: 0 0.6rem; font-size: 1rem; }
 
   .lang-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1.4rem; }
   @media (max-width: 640px) { .lang-buttons { grid-template-columns: 1fr; } }
@@ -274,6 +274,15 @@
           </div>
         </div>
 
+        <div class="row-gap">
+          <span class="field-label" id="noise-label">Lọc tiếng ồn xung quanh</span>
+          <div class="chips" role="radiogroup" aria-labelledby="noise-label" id="noise-chips">
+            <button class="chip" data-value="medium" aria-pressed="true">Vừa</button>
+            <button class="chip" data-value="strong" aria-pressed="false">Mạnh</button>
+          </div>
+          <p class="hint" style="margin:0.5rem 0 0">Nhà có tivi hoặc nhiều người nói chuyện thì chọn <b>Mạnh</b>, và nói gần điện thoại hơn.</p>
+        </div>
+
         <div class="lang-buttons">
           <button class="big-btn btn-vi" id="start-vi">
             Trò chuyện bằng Tiếng Việt
@@ -436,6 +445,14 @@
   regionChips.forEach((c) => c.addEventListener("click", () => { region = c.dataset.value; store.set("region", region); applyRegion(); }));
   applyRegion();
 
+  // ---------- Mức lọc tiếng ồn ----------
+  let noiseLevel = store.get("noise", "medium");
+  if (!["medium", "strong"].includes(noiseLevel)) noiseLevel = "medium";
+  const noiseChips = [...document.querySelectorAll("#noise-chips .chip")];
+  function applyNoise() { noiseChips.forEach((c) => c.setAttribute("aria-pressed", String(c.dataset.value === noiseLevel))); }
+  noiseChips.forEach((c) => c.addEventListener("click", () => { noiseLevel = c.dataset.value; store.set("noise", noiseLevel); applyNoise(); }));
+  applyNoise();
+
   // ---------- Mã truy cập (từ đường dẫn ?code=...) ----------
   const urlCode = new URLSearchParams(location.search).get("code");
   if (urlCode) store.set("accessCode", urlCode);
@@ -569,15 +586,71 @@
     return m;
   }
 
-  // Xin quyền micro trước, để không mở phiên Anam khi máy không có micro.
-  async function checkMic() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+  // ---------- Micro có lọc tiếng ồn ----------
+  // 1) Bật lọc ồn, khử vọng của trình duyệt. Mức "Mạnh" tắt tự tăng âm lượng để tiếng ở xa nhỏ đi.
+  // 2) Lọc bỏ tiếng ù tần số thấp (quạt, xe cộ).
+  // 3) "Cổng âm thanh": chỉ cho qua khi tiếng đủ to, tức là người nói gần máy.
+  //    Tiếng tivi, người nói ở xa nhỏ hơn nên bị chặn lại.
+  let mic = null; // { stream, stop, setMuted }
+  const GATE_DB = { medium: -52, strong: -42 };
+
+  async function openMic(level) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return null;
+    let raw;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((tr) => tr.stop());
-      return true;
+      raw = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: level !== "strong", channelCount: 1 },
+        video: false,
+      });
     } catch {
-      return false;
+      return null; // không có quyền micro
+    }
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new Ctx();
+      try { await ctx.resume(); } catch {}
+      const src = ctx.createMediaStreamSource(raw);
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass"; hp.frequency.value = 120;
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass"; lp.frequency.value = 7000;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      const gate = ctx.createGain();
+      gate.gain.value = 0;
+      const dest = ctx.createMediaStreamDestination();
+      src.connect(hp); hp.connect(lp); lp.connect(analyser); lp.connect(gate); gate.connect(dest);
+
+      const buf = new Float32Array(analyser.fftSize);
+      const threshold = GATE_DB[level] ?? GATE_DB.medium;
+      let open = false, lastLoud = 0, muted = false;
+      const timer = setInterval(() => {
+        analyser.getFloatTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+        const db = 20 * Math.log10(Math.sqrt(sum / buf.length) + 1e-9);
+        const now = performance.now();
+        if (db > threshold) lastLoud = now;
+        // Mở ngay khi có tiếng to, giữ mở thêm 600ms để không cắt cụt cuối câu.
+        const shouldOpen = !muted && now - lastLoud < 600;
+        if (shouldOpen !== open) {
+          open = shouldOpen;
+          gate.gain.setTargetAtTime(open ? 1 : 0, ctx.currentTime, open ? 0.01 : 0.12);
+        }
+      }, 20);
+
+      return {
+        stream: dest.stream,
+        setMuted(m) { muted = m; if (m) gate.gain.setTargetAtTime(0, ctx.currentTime, 0.01); },
+        stop() {
+          clearInterval(timer);
+          raw.getTracks().forEach((tr) => tr.stop());
+          try { ctx.close(); } catch {}
+        },
+      };
+    } catch (e) {
+      console.warn("Không bật được bộ lọc, dùng micro thường:", e);
+      return { stream: raw, setMuted() {}, stop() { raw.getTracks().forEach((tr) => tr.stop()); } };
     }
   }
 
@@ -600,7 +673,8 @@
     show("call");
 
     $("loading-text").textContent = t().micAsk;
-    if (!(await checkMic())) return showEnd(t().micDeniedTitle, t().micDeniedText);
+    mic = await openMic(noiseLevel);
+    if (!mic) return showEnd(t().micDeniedTitle, t().micDeniedText);
     $("loading-text").textContent = t().connecting;
 
     let sessionToken;
@@ -608,7 +682,7 @@
       const r = await fetch("/api/session-token", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
-        body: JSON.stringify({ lang, name: nameInput.value.trim(), address, region }),
+        body: JSON.stringify({ lang, name: nameInput.value.trim(), address, region, noise: noiseLevel }),
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok || !data.sessionToken) throw new Error(data.message || "Không lấy được phiên trò chuyện.");
@@ -673,7 +747,7 @@
         showEnd(t().lostTitle, t().lostText);
       });
 
-      await client.streamToVideoElement("persona-video");
+      await client.streamToVideoElement("persona-video", mic.stream);
     } catch (err) {
       console.error(err);
       cleanup();
@@ -687,6 +761,7 @@
     if (!client) return;
     const willMute = !isMuted();
     try { willMute ? client.muteInputAudio() : client.unmuteInputAudio(); } catch {}
+    if (mic) mic.setMuted(willMute);
     $("btn-mic").setAttribute("aria-pressed", String(willMute));
     $("icon-mic").classList.toggle("hidden", willMute);
     $("icon-mic-off").classList.toggle("hidden", !willMute);
@@ -708,10 +783,12 @@
     releaseScreen();
     const c = client; client = null;
     if (c) { try { await c.stopStreaming(); } catch {} }
+    if (mic) { try { mic.stop(); } catch {} mic = null; }
     try { video.srcObject = null; } catch {}
   }
 
   function showEnd(title, text) {
+    if (mic && !client) { try { mic.stop(); } catch {} mic = null; } // tắt micro nếu phiên không mở được
     $("end-title").textContent = title;
     $("end-text").textContent = text;
     $("btn-home").textContent = t().home;

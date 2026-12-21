@@ -99,6 +99,7 @@ Mở đường dẫn này trên điện thoại hoặc máy tính bảng của �
 | Muốn đổi | Sửa ở đâu |
 |---|---|
 | Tính cách, cách nói chuyện của AI | `prompts.js` |
+| Lọc tiếng ồn | Người dùng chọn Vừa / Mạnh trên màn hình chính. Chỉnh độ nhạy trong `public/index.html` (`GATE_DB`). AI chờ nói xong mới đáp: `END_OF_SPEECH_SENSITIVITY` (mặc định 0.4, thấp hơn = chờ lâu hơn) |
 | Giọng Bắc / Trung / Nam | Nhập giọng từ ElevenLabs vào Anam Lab (Thảo, Phương, Saigon Lily) là app tự nhận. Muốn chọn giọng khác thì đặt `VOICE_ID_VI_BAC`, `VOICE_ID_VI_TRUNG`, `VOICE_ID_VI_NAM` |
 | Tên AI, giọng, gương mặt, mô hình | `.env` (trên Netlify: mục Environment variables). Ví dụ gương mặt châu Á: `AVATAR_NAME=Layla` hoặc `Bella` (nữ), `Kevin` kèm `VOICE_GENDER=MALE` (nam) |
 | Màu sắc, chữ trên giao diện | `public/index.html` |
