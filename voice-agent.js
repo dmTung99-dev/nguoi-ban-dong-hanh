@@ -253,6 +253,51 @@ async function diagnose(personaName, v) {
   });
 }
 
+// Thử một agent tạm với cấu hình tối giản (llm / tts / lang / voice tuỳ chọn), rồi xoá.
+function wsProbe(signed_url, cfg) {
+  return new Promise((resolve) => {
+    const events = [];
+    let done = false;
+    const ws = new WebSocket(signed_url);
+    const finish = (r) => { if (done) return; done = true; try { ws.close(); } catch {} resolve({ ...r, events: events.slice(0, 5) }); };
+    const timer = setTimeout(() => finish({ ok: false, note: "Hết 7 giây không có phản hồi" }), 7000);
+    ws.onopen = () => ws.send(JSON.stringify({ type: "conversation_initiation_client_data", ...(cfg ? { conversation_config_override: cfg } : {}) }));
+    ws.onmessage = (m) => {
+      let d = {}; try { d = JSON.parse(m.data); } catch {}
+      events.push(d.type);
+      if (d.type === "conversation_initiation_metadata" || d.type === "agent_response" || d.type === "audio") { clearTimeout(timer); finish({ ok: true }); }
+    };
+    ws.onclose = (e) => { clearTimeout(timer); finish({ ok: false, closeCode: e.code, closeReason: String(e.reason || "").slice(0, 300) }); };
+    ws.onerror = () => {};
+  });
+}
+async function probeAgent({ llm, tts, lang, voice }) {
+  const agent = { first_message: "Hello", language: lang || "en", prompt: { prompt: "You are a friendly test assistant.", ...(llm ? { llm } : {}) } };
+  const body = {
+    name: "NBDH diag " + Date.now(),
+    conversation_config: { agent, ...(tts || voice ? { tts: { ...(tts ? { model_id: tts } : {}), ...(voice ? { voice_id: voice } : {}) } } : {}) },
+  };
+  let created;
+  try {
+    created = await el("/v1/convai/agents/create", { method: "POST", body });
+  } catch (e) {
+    return { ok: false, stage: "create", error: e.message, body: body.conversation_config };
+  }
+  try {
+    const { signed_url } = await el(`/v1/convai/conversation/get-signed-url?agent_id=${created.agent_id}`);
+    const r = await wsProbe(signed_url, null);
+    return { ...r, stage: "connect", body: body.conversation_config };
+  } finally {
+    el(`/v1/convai/agents/${created.agent_id}`, { method: "DELETE" }).catch(() => {});
+  }
+}
+async function agentInfo(personaName) {
+  const id = await ensureAgent(personaName);
+  const a = await el(`/v1/convai/agents/${id}`);
+  const c = a.conversation_config || {};
+  return { agent_id: id, language: c.agent && c.agent.language, llm: c.agent && c.agent.prompt && c.agent.prompt.llm, tts: c.tts, asr: c.asr, turn: c.turn, conversation: c.conversation, platform_overrides: a.platform_settings && a.platform_settings.overrides, call_limits: a.platform_settings && a.platform_settings.call_limits };
+}
+
 // Đổi lỗi kỹ thuật thành câu dễ hiểu.
 function friendlyVoiceError(err, lang) {
   const vi = lang !== "en";
@@ -271,4 +316,4 @@ function friendlyVoiceError(err, lang) {
   return vi ? "Không kết nối được với ElevenLabs. Vui lòng thử lại sau." : "Could not connect to ElevenLabs. Please try again.";
 }
 
-module.exports = { apiKey, startVoiceSession, reportEnd, diagnose, friendlyVoiceError, LLMS, VOICES };
+module.exports = { apiKey, startVoiceSession, reportEnd, diagnose, probeAgent, agentInfo, friendlyVoiceError, LLMS, VOICES };

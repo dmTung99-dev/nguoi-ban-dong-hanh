@@ -433,7 +433,14 @@ async function handleRequest(req, res, { serveFiles = true } = {}) {
     if (pathname === "/api/voice-diag" && req.method === "GET") {
       if (!accessOk(req) && url.searchParams.get("code") !== process.env.ACCESS_CODE) return sendJson(res, 403, { error: "bad_code" });
       const v = Math.max(0, Math.min(5, Number(url.searchParams.get("v")) || 0));
+      const q = (k) => (url.searchParams.get(k) || "").replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 60);
       try {
+        if (url.searchParams.get("info")) return sendJson(res, 200, await voiceAgent.agentInfo(config().personaName));
+        if (url.searchParams.get("probe")) {
+          const r = await voiceAgent.probeAgent({ llm: q("llm"), tts: q("tts"), lang: q("lang"), voice: q("voice") });
+          console.log(`[ElevenLabs] Thử agent tạm: ${JSON.stringify(r).slice(0, 800)}`);
+          return sendJson(res, 200, r);
+        }
         const r = await voiceAgent.diagnose(config().personaName, v);
         console.log(`[ElevenLabs] Kiểm tra v=${v}: ${JSON.stringify(r).slice(0, 800)}`);
         return sendJson(res, 200, { v, node: process.version, ...r });
