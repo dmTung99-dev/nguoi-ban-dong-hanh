@@ -430,6 +430,17 @@ async function handleRequest(req, res, { serveFiles = true } = {}) {
   try {
     if (pathname === "/api/session-token" && req.method === "POST") return await handleSessionToken(req, res);
     if (pathname === "/api/voice-token" && req.method === "POST") return await handleVoiceToken(req, res);
+    if (pathname === "/api/voice-diag" && req.method === "GET") {
+      if (!accessOk(req) && url.searchParams.get("code") !== process.env.ACCESS_CODE) return sendJson(res, 403, { error: "bad_code" });
+      const v = Math.max(0, Math.min(5, Number(url.searchParams.get("v")) || 0));
+      try {
+        const r = await voiceAgent.diagnose(config().personaName, v);
+        console.log(`[ElevenLabs] Kiểm tra v=${v}: ${JSON.stringify(r).slice(0, 800)}`);
+        return sendJson(res, 200, { v, node: process.version, ...r });
+      } catch (e) {
+        return sendJson(res, 200, { v, node: process.version, ok: false, error: e.message });
+      }
+    }
     if (pathname === "/api/voice-report" && req.method === "POST") {
       if (!accessOk(req)) return sendJson(res, 403, { error: "bad_code" });
       let info = {};

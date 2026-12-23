@@ -221,6 +221,38 @@ async function reportEnd(info) {
   }
 }
 
+// ---------- Kiểm tra từ phía máy chủ ----------
+// Mở thử một cuộc gọi qua WebSocket với từng kiểu cấu hình, xem ElevenLabs nhận hay từ chối.
+// v=0..3: giống các bước lùi của trang web; v=4: không ghi đè gì; v=5: chỉ ghi đè lời dặn.
+async function diagnose(personaName, v) {
+  if (typeof WebSocket === "undefined") return { ok: false, note: "Máy chủ không có WebSocket (cần Node 22+)" };
+  const id = await ensureAgent(personaName);
+  const { signed_url } = await el(`/v1/convai/conversation/get-signed-url?agent_id=${encodeURIComponent(id)}`);
+  const sess = await startVoiceSession({ personaName, lang: "vi", region: "bac", brain: "fast", attempt: Math.min(v, 3) });
+  const o = sess.overrides;
+  let cfg = {
+    agent: { prompt: { prompt: o.agent.prompt.prompt, llm: o.agent.prompt.llm }, first_message: o.agent.firstMessage, language: o.agent.language },
+    ...(o.tts ? { tts: { ...(o.tts.voiceId ? { voice_id: o.tts.voiceId } : {}), ...(o.tts.modelId ? { model_id: o.tts.modelId } : {}) } } : {}),
+  };
+  if (v === 4) cfg = null;
+  if (v === 5) cfg = { agent: { prompt: { prompt: o.agent.prompt.prompt } } };
+  return await new Promise((resolve) => {
+    const events = [];
+    let done = false;
+    const finish = (r) => { if (done) return; done = true; try { ws.close(); } catch {} resolve({ ...r, events: events.slice(0, 6), config: cfg && { llm: cfg.agent?.prompt?.llm, tts: cfg.tts } }); };
+    const ws = new WebSocket(signed_url);
+    const timer = setTimeout(() => finish({ ok: false, note: "Hết 7 giây không có phản hồi" }), 7000);
+    ws.onopen = () => ws.send(JSON.stringify({ type: "conversation_initiation_client_data", ...(cfg ? { conversation_config_override: cfg } : {}) }));
+    ws.onmessage = (m) => {
+      let d = {}; try { d = JSON.parse(m.data); } catch {}
+      events.push(d.type + (d.type === "error" || d.type === "client_error" ? ": " + JSON.stringify(d).slice(0, 300) : ""));
+      if (d.type === "agent_response" || d.type === "audio") { clearTimeout(timer); finish({ ok: true }); }
+    };
+    ws.onclose = (e) => { clearTimeout(timer); finish({ ok: false, closeCode: e.code, closeReason: String(e.reason || "").slice(0, 300) }); };
+    ws.onerror = () => {};
+  });
+}
+
 // Đổi lỗi kỹ thuật thành câu dễ hiểu.
 function friendlyVoiceError(err, lang) {
   const vi = lang !== "en";
@@ -239,4 +271,4 @@ function friendlyVoiceError(err, lang) {
   return vi ? "Không kết nối được với ElevenLabs. Vui lòng thử lại sau." : "Could not connect to ElevenLabs. Please try again.";
 }
 
-module.exports = { apiKey, startVoiceSession, reportEnd, friendlyVoiceError, LLMS, VOICES };
+module.exports = { apiKey, startVoiceSession, reportEnd, diagnose, friendlyVoiceError, LLMS, VOICES };

@@ -381,7 +381,7 @@
 
   // ---------- Trạng thái cuộc gọi ----------
   let lang = "vi", conv = null, starting = false, muted = false, mode = "listening";
-  let timerId = null, startAt = 0, rafId = 0, endedBy = "", convId = "", errors = [];
+  let timerId = null, startAt = 0, rafId = 0, endedBy = "", convId = "", errors = [], heardAgent = false;
   const t = () => T[lang];
   const callName = () => {
     const n = nameInput.value.trim();
@@ -463,7 +463,7 @@
   }
   async function start(chosenLang, attempt = savedAttempt()) {
     if (starting || conv) return;
-    starting = true; lang = chosenLang; muted = false; mode = "listening"; endedBy = ""; convId = ""; errors = []; startAt = Date.now();
+    starting = true; lang = chosenLang; muted = false; mode = "listening"; endedBy = ""; convId = ""; errors = []; heardAgent = false; startAt = Date.now();
     lat.list = []; lat.awaiting = false; lat.lastSpeech = 0; lat.vadSeen = false; renderLatency();
     document.documentElement.lang = lang;
     $("lat-title").textContent = t().latTitle; $("lat-note").textContent = t().latNote;
@@ -521,7 +521,7 @@
         },
         onModeChange: ({ mode: m }) => { mode = m; refreshStatus(); },
         onVadScore: ({ vadScore }) => { lat.vadSeen = true; if (vadScore > 0.6) userSpokeNow(); },
-        onMessage: ({ message, source, role }) => addMsg((role || source) === "user" ? "user" : "ai", message),
+        onMessage: ({ message, source, role }) => { if ((role || source) !== "user") heardAgent = true; addMsg((role || source) === "user" ? "user" : "ai", message); },
         onError: (message, ctx) => { console.warn("[ElevenLabs]", message, ctx); errors.push(String(message).slice(0, 200)); },
         onDisconnect: (details) => {
           dead = true;
@@ -539,7 +539,7 @@
           } catch {}
           cleanup();
           if (endedBy === "user") return showBye();
-          if (reason === "error" && (Date.now() - connectAt) < 8000 && attempt < MAX_ATTEMPT) {
+          if ((reason === "error" || reason === "agent") && !heardAgent && (Date.now() - connectAt) < 8000 && attempt < MAX_ATTEMPT) {
             const retry = () => (starting ? setTimeout(retry, 200) : start(lang, attempt + 1));
             setTimeout(retry, 300);
             return setState("connecting", lang === "vi" ? "Đang thử cách kết nối khác…" : "Trying another way to connect…");
