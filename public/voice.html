@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#FBF6EE" />
+<title>Người Bạn Đồng Hành · Chỉ giọng nói</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --scale: 1;
+    --bg: #FBF6EE; --card: #FFFFFF; --ink: #1F2A2E; --ink-soft: #4E5B60; --line: #E6DCCB;
+    --primary: #1F6B5C; --primary-ink: #FFFFFF; --primary-soft: #E3F0EC; --accent: #C9852B;
+    --danger: #B23A2E; --danger-soft: #FBE9E6; --muted: #6B7478;
+    --radius: 22px; --shadow: 0 6px 24px rgba(60, 45, 20, 0.08);
+  }
+  * { box-sizing: border-box; }
+  html { font-size: calc(20px * var(--scale)); }
+  body {
+    margin: 0; min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--ink);
+    font-family: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    line-height: 1.5; -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 4px solid var(--accent); outline-offset: 3px; }
+  .hidden { display: none !important; }
+
+  header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.9rem 1.2rem; max-width: 960px; margin: 0 auto; }
+  .brand { display: flex; align-items: center; gap: 0.7rem; font-weight: 700; font-size: 1.15rem; min-width: 0; }
+  .brand span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand-mark { width: 2.2rem; height: 2.2rem; border-radius: 50%; background: var(--primary); display: grid; place-items: center; flex: none; }
+  .brand-mark svg { width: 1.3rem; height: 1.3rem; }
+  .tag { font-size: 0.7rem; font-weight: 600; color: var(--primary); background: var(--primary-soft); border-radius: 999px; padding: 0.15rem 0.6rem; flex: none; }
+  .size-ctrl { display: flex; align-items: center; gap: 0.4rem; }
+  .size-btn { min-width: 3rem; height: 3rem; border-radius: 14px; border: 2px solid var(--line); background: var(--card); color: var(--ink); font-weight: 700; }
+
+  main { max-width: 960px; margin: 0 auto; padding: 0 1.2rem 2rem; }
+
+  .welcome { text-align: center; padding: 1.2rem 0 1rem; }
+  .welcome h1 { font-size: 2rem; line-height: 1.25; margin: 0.2rem 0 0.5rem; }
+  .welcome p { font-size: 1.1rem; color: var(--ink-soft); margin: 0 auto; max-width: 34rem; }
+
+  .card { background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); border: 1px solid var(--line); padding: 1.4rem; margin-top: 1.2rem; }
+  .field-label { display: block; font-weight: 600; font-size: 1.05rem; margin-bottom: 0.5rem; }
+  .hint { color: var(--muted); font-weight: 400; font-size: 0.9rem; }
+  input[type="text"] { width: 100%; font: inherit; font-size: 1.15rem; padding: 0.8rem 1rem; border-radius: 14px; border: 2px solid var(--line); background: #FFFDF9; color: var(--ink); }
+  .chips { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+  .chip { min-height: 3.2rem; padding: 0 1.3rem; border-radius: 999px; border: 2px solid var(--line); background: #FFFDF9; color: var(--ink); font-size: 1.1rem; font-weight: 600; }
+  .chip small { display: block; font-size: 0.72rem; font-weight: 500; opacity: 0.85; line-height: 1.2; }
+  .chip[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+  #region-chips .chip, #brain-chips .chip { flex: 1 1 0; min-width: max-content; padding: 0.35rem 0.7rem; font-size: 1rem; }
+  .row-gap { margin-top: 1.3rem; }
+
+  .lang-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1.4rem; }
+  .big-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.15rem; min-height: 6.2rem; padding: 1rem; border-radius: var(--radius); border: none; font-size: 1.35rem; font-weight: 700; line-height: 1.25; box-shadow: var(--shadow); }
+  .big-btn small { font-size: 0.85rem; font-weight: 500; opacity: 0.9; }
+  .big-btn:active { transform: scale(0.98); }
+  .big-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-vi { background: var(--primary); color: var(--primary-ink); }
+  .btn-en { background: var(--card); color: var(--primary); border: 3px solid var(--primary); }
+
+  .notice { border-radius: 16px; padding: 1rem 1.2rem; margin-top: 1.2rem; background: var(--danger-soft); color: #7A231B; font-size: 1rem; border: 1px solid #F0C8C1; }
+  .notice strong { display: block; margin-bottom: 0.2rem; }
+  .footnote { text-align: center; color: var(--muted); font-size: 0.85rem; margin-top: 1.4rem; }
+  .footnote a { color: var(--primary); }
+
+  /* ---------- Màn hình trò chuyện ---------- */
+  .call { display: flex; flex-direction: column; gap: 1rem; padding-top: 0.4rem; }
+  .stage {
+    position: relative; width: 100%; min-height: 21rem; border-radius: 28px; overflow: hidden;
+    background: radial-gradient(ellipse at center, #FFFDF8 0%, #F3EADB 100%);
+    border: 1px solid var(--line); box-shadow: var(--shadow);
+    display: grid; place-items: center; padding: 3.5rem 1rem 4.5rem;
+  }
+  .orb-wrap { position: relative; width: 11rem; height: 11rem; display: grid; place-items: center; }
+  .orb-halo { position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle, rgba(31,107,92,0.28) 0%, rgba(31,107,92,0) 70%); transform: scale(var(--halo, 1)); transition: transform 0.08s linear, background 0.3s; }
+  .orb {
+    position: relative; width: 7.5rem; height: 7.5rem; border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #5FB5A1 0%, #1F6B5C 60%, #164E43 100%);
+    box-shadow: 0 10px 40px rgba(31,107,92,0.35);
+    transform: scale(var(--orb, 1)); transition: transform 0.08s linear, background 0.3s, box-shadow 0.3s;
+  }
+  .stage[data-state="speaking"] .orb { background: radial-gradient(circle at 35% 30%, #F2C27A 0%, #C9852B 60%, #8F5B17 100%); box-shadow: 0 10px 40px rgba(201,133,43,0.4); }
+  .stage[data-state="speaking"] .orb-halo { background: radial-gradient(circle, rgba(201,133,43,0.3) 0%, rgba(201,133,43,0) 70%); }
+  .stage[data-state="muted"] .orb { background: radial-gradient(circle at 35% 30%, #C9CDCF 0%, #8A9397 60%, #5E676B 100%); box-shadow: none; }
+  .stage[data-state="connecting"] .orb { animation: breathe 1.6s ease-in-out infinite; }
+  @keyframes breathe { 50% { transform: scale(0.88); opacity: 0.75; } }
+
+  .status-pill {
+    position: absolute; left: 50%; bottom: 1rem; transform: translateX(-50%);
+    display: inline-flex; align-items: center; gap: 0.6rem; max-width: calc(100% - 2rem);
+    padding: 0.6rem 1.2rem; border-radius: 999px; background: #fff; color: var(--ink);
+    font-size: 1.1rem; font-weight: 600; box-shadow: 0 4px 16px rgba(0,0,0,0.12);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .dot { width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--muted); flex: none; }
+  .stage[data-state="listening"] .dot { background: #2E9E5B; }
+  .stage[data-state="speaking"] .dot { background: var(--accent); }
+  .stage[data-state="muted"] .dot { background: var(--danger); }
+  .timer { position: absolute; top: 1rem; right: 1rem; padding: 0.35rem 0.8rem; border-radius: 999px; background: rgba(31,42,46,0.08); color: var(--ink-soft); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+  .brain-badge { position: absolute; top: 1rem; left: 1rem; padding: 0.35rem 0.8rem; border-radius: 999px; background: rgba(31,42,46,0.08); color: var(--ink-soft); font-size: 0.8rem; font-weight: 600; }
+
+  /* Đồng hồ đo độ trễ */
+  .latency { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.9rem 1.2rem; box-shadow: var(--shadow); }
+  .latency-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+  .latency-title { font-weight: 700; font-size: 0.95rem; }
+  .latency-note { color: var(--muted); font-size: 0.75rem; }
+  .latency-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.6rem; margin-top: 0.6rem; }
+  .stat { background: #FBF7F0; border-radius: 14px; padding: 0.5rem 0.6rem; text-align: center; }
+  .stat b { display: block; font-size: 1.35rem; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .stat span { font-size: 0.72rem; color: var(--muted); }
+  .stat.main b { color: var(--primary); }
+  .bars { display: flex; align-items: flex-end; gap: 4px; height: 2.2rem; margin-top: 0.7rem; }
+  .bar { flex: 1; max-width: 1.2rem; border-radius: 4px 4px 0 0; background: #C3DDD5; min-height: 3px; }
+  .bar.slow { background: #EBC48E; }
+
+  .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .ctrl-btn { display: flex; align-items: center; justify-content: center; gap: 0.7rem; min-height: 5rem; border-radius: var(--radius); border: none; font-size: 1.25rem; font-weight: 700; box-shadow: var(--shadow); }
+  .ctrl-btn svg { width: 1.8rem; height: 1.8rem; flex: none; }
+  .ctrl-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-mic { background: var(--primary-soft); color: #164E43; border: 3px solid var(--primary); }
+  .btn-mic[aria-pressed="true"] { background: #F1ECE4; color: var(--danger); border-color: var(--danger); }
+  .btn-end { background: var(--danger); color: #fff; }
+
+  .transcript-toggle { justify-self: center; background: none; border: none; color: var(--primary); font-size: 1.05rem; font-weight: 600; text-decoration: underline; text-underline-offset: 4px; padding: 0.5rem 1rem; min-height: 3rem; }
+  .transcript { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.2rem; max-height: 40vh; overflow-y: auto; box-shadow: var(--shadow); }
+  .msg { margin: 0.6rem 0; font-size: 1.15rem; }
+  .msg .who { display: block; font-size: 0.85rem; font-weight: 700; color: var(--muted); }
+  .msg.persona .who { color: var(--primary); }
+  .empty-transcript { color: var(--muted); font-size: 1rem; margin: 0.3rem 0; }
+
+  .goodbye { text-align: center; padding: 3rem 1rem; }
+  .goodbye h2 { font-size: 1.8rem; margin: 0 0 0.6rem; }
+  .goodbye p { font-size: 1.15rem; color: var(--ink-soft); margin: 0 0 1.6rem; }
+  .goodbye .big-btn { max-width: 24rem; margin: 0 auto; }
+  .summary { max-width: 28rem; margin: 0 auto 1.6rem; }
+
+  @media (max-width: 640px) {
+    header { padding: 0.7rem 0.9rem; gap: 0.5rem; }
+    .brand { font-size: 0.8rem; gap: 0.45rem; }
+    .brand-mark { width: 1.8rem; height: 1.8rem; }
+    .brand-name { display: none; }
+    .tag { font-size: 0.85rem; }
+    .size-btn { min-width: 2.4rem; height: 2.4rem; }
+    main { padding: 0 0.9rem 1.5rem; }
+    .welcome h1 { font-size: 1.55rem; }
+    .welcome p { font-size: 1rem; }
+    .card { padding: 1.1rem; }
+    .lang-buttons { grid-template-columns: 1fr; }
+    .stage { min-height: 18rem; }
+    .latency-stats { grid-template-columns: repeat(2, 1fr); }
+    .controls { gap: 0.7rem; }
+    .ctrl-btn { font-size: 1.1rem; flex-direction: column; gap: 0.25rem; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 21s-7.5-4.6-9.5-9.2C1.2 8.6 3.3 5 6.8 5c2 0 3.4 1.1 5.2 3 1.8-1.9 3.2-3 5.2-3 3.5 0 5.6 3.6 4.3 6.8C19.5 16.4 12 21 12 21z"/>
+        </svg>
+      </div>
+      <span class="brand-name">Bạn Đồng Hành</span>
+      <span class="tag">Chỉ giọng nói</span>
+    </div>
+    <div class="size-ctrl" role="group" aria-label="Cỡ chữ">
+      <button class="size-btn" id="size-down" aria-label="Chữ nhỏ hơn">A−</button>
+      <button class="size-btn" id="size-up" aria-label="Chữ to hơn">A+</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- ===== Màn hình chào ===== -->
+    <section id="screen-home">
+      <div class="welcome">
+        <h1>Trò chuyện bằng giọng nói</h1>
+        <p>Không cần nhìn màn hình. Bấm nút bên dưới rồi cứ nói chuyện tự nhiên như gọi điện thoại.</p>
+      </div>
+
+      <div id="setup-notice" class="notice hidden" role="alert"></div>
+
+      <div class="card">
+        <label class="field-label" for="user-name">Tên của bạn <span class="hint">(không bắt buộc)</span></label>
+        <input type="text" id="user-name" maxlength="40" autocomplete="given-name" placeholder="Ví dụ: Lan, Minh, Hoa…" />
+
+        <div class="row-gap">
+          <span class="field-label" id="address-label">Muốn được gọi là <span class="hint">(khi nói tiếng Việt)</span></span>
+          <div class="chips" role="radiogroup" aria-labelledby="address-label" id="address-chips">
+            <button class="chip" data-value="bác" aria-pressed="true">Bác</button>
+            <button class="chip" data-value="ông" aria-pressed="false">Ông</button>
+            <button class="chip" data-value="bà" aria-pressed="false">Bà</button>
+            <button class="chip" data-value="cô" aria-pressed="false">Cô</button>
+            <button class="chip" data-value="chú" aria-pressed="false">Chú</button>
+          </div>
+        </div>
+
+        <div class="row-gap">
+          <span class="field-label" id="region-label">Giọng miền nào? <span class="hint">(khi nói tiếng Việt)</span></span>
+          <div class="chips" role="radiogroup" aria-labelledby="region-label" id="region-chips">
+            <button class="chip" data-value="bac" aria-pressed="true" aria-label="Giọng miền Bắc">Bắc</button>
+            <button class="chip" data-value="trung" aria-pressed="false" aria-label="Giọng miền Trung">Trung</button>
+            <button class="chip" data-value="nam" aria-pressed="false" aria-label="Giọng miền Nam">Nam</button>
+          </div>
+        </div>
+
+        <div class="row-gap">
+          <span class="field-label" id="brain-label">Bộ não</span>
+          <div class="chips" role="radiogroup" aria-labelledby="brain-label" id="brain-chips">
+            <button class="chip" data-value="fast" aria-pressed="true">Nhanh<small>Claude Haiku 5.5</small></button>
+            <button class="chip" data-value="smart" aria-pressed="false">Thông minh hơn<small>Claude Sonnet 5.5</small></button>
+          </div>
+        </div>
+
+        <div class="lang-buttons">
+          <button class="big-btn btn-vi" id="start-vi">Trò chuyện bằng Tiếng Việt<small>Bấm để bắt đầu</small></button>
+          <button class="big-btn btn-en" id="start-en">Talk in English<small>Tap to start</small></button>
+        </div>
+      </div>
+
+      <p class="footnote">Đây là trợ lý trí tuệ nhân tạo, không thay thế bác sĩ hay người thân. Khi khẩn cấp, hãy gọi 115.<br />
+        <a href="/" id="link-avatar">Mở bản có hình người (avatar)</a></p>
+    </section>
+
+    <!-- ===== Màn hình trò chuyện ===== -->
+    <section id="screen-call" class="call hidden">
+      <div class="stage" id="stage" data-state="connecting">
+        <div class="brain-badge" id="brain-badge"></div>
+        <div class="timer" id="timer" aria-label="Thời gian trò chuyện">00:00</div>
+        <div class="orb-wrap" aria-hidden="true"><div class="orb-halo" id="halo"></div><div class="orb" id="orb"></div></div>
+        <div class="status-pill" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="status-text">Đang kết nối…</span></div>
+      </div>
+
+      <div class="latency" aria-live="off">
+        <div class="latency-head">
+          <span class="latency-title" id="lat-title">Độ trễ phản hồi</span>
+          <span class="latency-note" id="lat-note">Tính từ lúc bạn ngừng nói đến khi nghe AI trả lời</span>
+        </div>
+        <div class="latency-stats">
+          <div class="stat main"><b id="lat-last">–</b><span id="lat-l1">Lượt vừa rồi</span></div>
+          <div class="stat"><b id="lat-avg">–</b><span id="lat-l2">Trung bình</span></div>
+          <div class="stat"><b id="lat-min">–</b><span id="lat-l3">Nhanh nhất</span></div>
+          <div class="stat"><b id="lat-n">0</b><span id="lat-l4">Số lượt đo</span></div>
+        </div>
+        <div class="bars" id="bars" aria-hidden="true"></div>
+      </div>
+
+      <div class="controls">
+        <button class="ctrl-btn btn-mic" id="btn-mic" aria-pressed="false" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+          <span id="mic-label">Tắt tiếng</span>
+        </button>
+        <button class="ctrl-btn btn-end" id="btn-end">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 14.5c5-4.7 12-4.7 17 0l-2 2.5-3.3-1.4v-2.2a11 11 0 0 0-6.4 0v2.2L5.5 17z"/></svg>
+          <span id="end-label">Kết thúc</span>
+        </button>
+      </div>
+
+      <button class="transcript-toggle" id="btn-transcript" aria-expanded="false">Hiện lời nói trên màn hình</button>
+      <div class="transcript hidden" id="transcript" aria-live="polite"><p class="empty-transcript" id="transcript-empty">Lời nói sẽ hiện ở đây.</p></div>
+    </section>
+
+    <!-- ===== Màn hình kết thúc ===== -->
+    <section id="screen-end" class="goodbye hidden">
+      <h2 id="end-title">Cảm ơn đã trò chuyện!</h2>
+      <p id="end-text">Hẹn gặp lại lần sau nhé.</p>
+      <div class="latency summary hidden" id="end-summary"></div>
+      <button class="big-btn btn-vi" id="btn-home">Về màn hình chính</button>
+    </section>
+  </main>
+
+<script src="/vendor/elevenlabs-client.min.js"></script>
+<script>
+(() => {
+  const { Conversation } = window.ElevenLabsClient || {};
+
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+  };
+  const $ = (id) => document.getElementById(id);
+  const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+
+  const T = {
+    vi: {
+      connecting: "Đang kết nối…", micAsk: "Vui lòng bấm “Cho phép” để dùng micro",
+      listening: (you) => `Đang nghe ${you} nói…`, speaking: (n) => `${n} đang nói…`, muted: "Đã tắt tiếng micro",
+      mute: "Tắt tiếng", unmute: "Bật tiếng", end: "Kết thúc",
+      showText: "Hiện lời nói trên màn hình", hideText: "Ẩn lời nói", you: "Bạn", noText: "Lời nói sẽ hiện ở đây.",
+      byeTitle: "Cảm ơn đã trò chuyện!", byeText: (you) => `Rất vui được trò chuyện với ${you}. Hẹn gặp lại nhé!`,
+      timeTitle: "Đã hết thời gian của cuộc trò chuyện", timeText: "Bấm nút bên dưới để bắt đầu cuộc mới.",
+      lostTitle: "Cuộc trò chuyện đã dừng", lostText: "Kết nối bị gián đoạn. Bấm nút bên dưới để quay lại và thử lần nữa.",
+      micDeniedTitle: "Chưa dùng được micro", micDeniedText: "Trình duyệt đang chặn micro. Hãy bấm vào biểu tượng ổ khóa cạnh địa chỉ trang web, chọn Cho phép micro, rồi thử lại.",
+      errorTitle: "Chưa kết nối được", home: "Về màn hình chính",
+      latTitle: "Độ trễ phản hồi", latNote: "Tính từ lúc bạn ngừng nói đến khi nghe AI trả lời",
+      l1: "Lượt vừa rồi", l2: "Trung bình", l3: "Nhanh nhất", l4: "Số lượt đo",
+      summary: (avg, min, n) => `Độ trễ trung bình <b>${avg}</b>, nhanh nhất <b>${min}</b>, qua ${n} lượt.`,
+    },
+    en: {
+      connecting: "Connecting…", micAsk: "Please tap “Allow” to use the microphone",
+      listening: () => "Listening…", speaking: (n) => `${n} is speaking…`, muted: "Microphone is off",
+      mute: "Mute", unmute: "Unmute", end: "End",
+      showText: "Show words on screen", hideText: "Hide words", you: "You", noText: "The conversation will appear here.",
+      byeTitle: "Thank you for chatting!", byeText: () => "It was lovely talking with you. See you next time!",
+      timeTitle: "This conversation reached its time limit", timeText: "Tap below to start a new one.",
+      lostTitle: "The conversation stopped", lostText: "The connection was interrupted. Tap below to go back and try again.",
+      micDeniedTitle: "Microphone not available", micDeniedText: "Your browser is blocking the microphone. Tap the lock icon next to the web address, allow the microphone, then try again.",
+      errorTitle: "Could not connect", home: "Back to start",
+      latTitle: "Response latency", latNote: "From when you stop talking until you hear the reply",
+      l1: "Last turn", l2: "Average", l3: "Fastest", l4: "Turns measured",
+      summary: (avg, min, n) => `Average latency <b>${avg}</b>, fastest <b>${min}</b>, over ${n} turns.`,
+    },
+  };
+
+  const screens = { home: $("screen-home"), call: $("screen-call"), end: $("screen-end") };
+  function show(name) { for (const [k, el] of Object.entries(screens)) el.classList.toggle("hidden", k !== name); window.scrollTo({ top: 0 }); }
+
+  // ---------- Cỡ chữ ----------
+  const SIZES = [0.9, 1, 1.15, 1.3, 1.5];
+  let sizeIdx = Math.min(SIZES.length - 1, Math.max(0, Number(store.get("sizeIdx", 2))));
+  function applySize() {
+    document.documentElement.style.setProperty("--scale", SIZES[sizeIdx]);
+    $("size-down").disabled = sizeIdx === 0; $("size-up").disabled = sizeIdx === SIZES.length - 1;
+    store.set("sizeIdx", sizeIdx);
+  }
+  $("size-down").onclick = () => { sizeIdx = Math.max(0, sizeIdx - 1); applySize(); };
+  $("size-up").onclick = () => { sizeIdx = Math.min(SIZES.length - 1, sizeIdx + 1); applySize(); };
+  applySize();
+
+  // ---------- Lựa chọn ----------
+  const nameInput = $("user-name");
+  nameInput.value = store.get("userName", "");
+  nameInput.addEventListener("input", () => store.set("userName", nameInput.value.trim()));
+  function chipGroup(id, key, def, allowed) {
+    let value = store.get(key, def);
+    if (!allowed.includes(value)) value = def;
+    const chips = [...document.querySelectorAll(`#${id} .chip`)];
+    const apply = () => chips.forEach((c) => c.setAttribute("aria-pressed", String(c.dataset.value === value)));
+    chips.forEach((c) => c.addEventListener("click", () => { value = c.dataset.value; store.set(key, value); apply(); }));
+    apply();
+    return () => value;
+  }
+  const getAddress = chipGroup("address-chips", "address", "bác", ["bác", "ông", "bà", "cô", "chú"]);
+  const getRegion = chipGroup("region-chips", "region", "bac", ["bac", "trung", "nam"]);
+  const getBrain = chipGroup("brain-chips", "brain", "fast", ["fast", "smart"]);
+
+  // ---------- Mã truy cập ----------
+  const urlCode = new URLSearchParams(location.search).get("code");
+  if (urlCode) store.set("accessCode", urlCode);
+  const accessCode = urlCode || store.get("accessCode", "");
+  const authHeaders = accessCode ? { "X-Access-Code": accessCode } : {};
+  if (accessCode) $("link-avatar").href = "/?code=" + encodeURIComponent(accessCode);
+
+  let personaName = "Lan";
+  function notice(title, text) {
+    const n = $("setup-notice");
+    n.innerHTML = "";
+    const s = document.createElement("strong"); s.textContent = title;
+    n.append(s, document.createTextNode(text));
+    n.classList.remove("hidden");
+  }
+  (async () => {
+    if (!Conversation) notice("Chưa tải được thư viện giọng nói.", " Hãy tải lại trang.");
+    try {
+      const r = await fetch("/api/config", { headers: authHeaders });
+      const cfg = await r.json();
+      personaName = cfg.personaName || personaName;
+      if (cfg.accessOk === false) {
+        $("start-vi").disabled = $("start-en").disabled = true;
+        notice("Đường dẫn chưa đúng.", " Hãy nhờ người thân gửi lại đường dẫn đầy đủ.");
+      } else if (cfg.hasVoiceKey === false) {
+        $("start-vi").disabled = $("start-en").disabled = true;
+        notice("Bản chỉ có giọng chưa sẵn sàng.", " Người quản lý cần thêm ELEVENLABS_API_KEY trên Netlify rồi deploy lại.");
+      }
+    } catch { /* vẫn cho thử */ }
+  })();
+
+  // ---------- Trạng thái cuộc gọi ----------
+  let lang = "vi", conv = null, starting = false, muted = false, mode = "listening";
+  let timerId = null, startAt = 0, rafId = 0, endedBy = "";
+  const t = () => T[lang];
+  const callName = () => {
+    const n = nameInput.value.trim();
+    return lang === "en" ? n : n ? `${getAddress()} ${n}` : getAddress();
+  };
+
+  function setState(state, text) {
+    $("stage").dataset.state = state;
+    $("status-text").textContent = text;
+  }
+  function refreshStatus() {
+    if (!conv) return;
+    if (muted) return setState("muted", t().muted);
+    if (mode === "speaking") return setState("speaking", t().speaking(personaName));
+    setState("listening", t().listening(callName()));
+  }
+
+  // ---------- Đo độ trễ ----------
+  // Mốc 1: lần cuối phát hiện người dùng còn nói (VAD của ElevenLabs, nếu không có thì dùng mức âm micro).
+  // Mốc 2: lúc âm thanh trả lời của AI thật sự phát ra loa (mức âm đầu ra vượt ngưỡng).
+  const lat = { list: [], lastSpeech: 0, awaiting: false, vadSeen: false };
+  function fmt(ms) { return (ms / 1000).toFixed(2).replace(".", lang === "vi" ? "," : ".") + " s"; }
+  function renderLatency() {
+    const L = lat.list;
+    $("lat-n").textContent = L.length;
+    if (!L.length) { ["lat-last", "lat-avg", "lat-min"].forEach((id) => ($(id).textContent = "–")); $("bars").innerHTML = ""; return; }
+    const avg = L.reduce((a, b) => a + b, 0) / L.length;
+    $("lat-last").textContent = fmt(L[L.length - 1]);
+    $("lat-avg").textContent = fmt(avg);
+    $("lat-min").textContent = fmt(Math.min(...L));
+    const max = Math.max(2500, ...L);
+    $("bars").innerHTML = L.slice(-24).map((v) => `<div class="bar${v > 1800 ? " slow" : ""}" style="height:${Math.max(6, (v / max) * 100)}%" title="${fmt(v)}"></div>`).join("");
+  }
+  function userSpokeNow() {
+    if (mode === "speaking" || muted) return;
+    lat.lastSpeech = performance.now();
+    lat.awaiting = true;
+  }
+  function loop() {
+    if (!conv) return;
+    let inV = 0, outV = 0;
+    try { inV = conv.getInputVolume() || 0; outV = conv.getOutputVolume() || 0; } catch {}
+    // Không có VAD thì dùng mức âm micro (0 = -100 dB, 1 = -30 dB; 0,62 ≈ -57 dB).
+    if (!lat.vadSeen && outV < 0.05 && inV > 0.62) userSpokeNow();
+    if (lat.awaiting && outV > 0.3 && lat.lastSpeech) {
+      const ms = performance.now() - lat.lastSpeech;
+      lat.awaiting = false; lat.lastSpeech = 0;
+      if (ms > 80 && ms < 15000) { lat.list.push(ms); renderLatency(); }
+    }
+    const v = Math.max(inV * (mode === "speaking" ? 0 : 1), outV);
+    $("orb").style.setProperty("--orb", (1 + Math.max(0, v - 0.35) * 0.5).toFixed(3));
+    $("halo").style.setProperty("--halo", (1 + Math.max(0, v - 0.3) * 0.9).toFixed(3));
+    rafId = requestAnimationFrame(loop);
+  }
+
+  // ---------- Lời nói trên màn hình ----------
+  function addMsg(role, text) {
+    if (!text) return;
+    $("transcript-empty").classList.add("hidden");
+    const div = document.createElement("div");
+    div.className = "msg " + (role === "user" ? "user" : "persona");
+    const who = document.createElement("span"); who.className = "who"; who.textContent = role === "user" ? t().you : personaName;
+    div.append(who, document.createTextNode(text));
+    $("transcript").append(div);
+    $("transcript").scrollTop = $("transcript").scrollHeight;
+  }
+  $("btn-transcript").onclick = () => {
+    const box = $("transcript"), open = box.classList.toggle("hidden") === false;
+    $("btn-transcript").setAttribute("aria-expanded", String(open));
+    $("btn-transcript").textContent = open ? t().hideText : t().showText;
+  };
+
+  // ---------- Bắt đầu ----------
+  async function start(chosenLang) {
+    if (starting || conv) return;
+    starting = true; lang = chosenLang; muted = false; mode = "listening"; endedBy = "";
+    lat.list = []; lat.awaiting = false; lat.lastSpeech = 0; lat.vadSeen = false; renderLatency();
+    document.documentElement.lang = lang;
+    $("lat-title").textContent = t().latTitle; $("lat-note").textContent = t().latNote;
+    $("lat-l1").textContent = t().l1; $("lat-l2").textContent = t().l2; $("lat-l3").textContent = t().l3; $("lat-l4").textContent = t().l4;
+    $("mic-label").textContent = t().mute; $("end-label").textContent = t().end;
+    $("btn-mic").setAttribute("aria-pressed", "false"); $("btn-mic").disabled = true;
+    $("btn-transcript").textContent = t().showText;
+    $("transcript").querySelectorAll(".msg").forEach((m) => m.remove()); $("transcript-empty").classList.remove("hidden");
+    $("transcript-empty").textContent = t().noText;
+    $("timer").textContent = "00:00";
+    $("brain-badge").textContent = getBrain() === "smart" ? "Claude Sonnet 5.5" : "Claude Haiku 5.5";
+    show("call");
+    setState("connecting", t().micAsk);
+
+    // Xin micro trước (chỉ để hỏi quyền; thư viện sẽ tự mở micro).
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      s.getTracks().forEach((tr) => tr.stop());
+    } catch (e) {
+      starting = false;
+      return showEnd(t().micDeniedTitle, t().micDeniedText);
+    }
+
+    setState("connecting", t().connecting);
+    let session;
+    try {
+      const r = await fetch("/api/voice-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ lang, name: nameInput.value.trim(), address: getAddress(), region: getRegion(), brain: getBrain() }),
+      });
+      session = await r.json().catch(() => ({}));
+      if (!r.ok || !session.token) throw new Error(session.message || "Không lấy được mã kết nối.");
+    } catch (e) {
+      starting = false;
+      return showEnd(t().errorTitle, e.message);
+    }
+
+    try {
+      conv = await Conversation.startSession({
+        conversationToken: session.token,
+        connectionType: "webrtc",
+        overrides: session.overrides,
+        onConnect: () => {
+          startAt = Date.now();
+          timerId = setInterval(() => {
+            const s = Math.floor((Date.now() - startAt) / 1000);
+            $("timer").textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+          }, 500);
+          $("btn-mic").disabled = false;
+          refreshStatus();
+        },
+        onModeChange: ({ mode: m }) => { mode = m; refreshStatus(); },
+        onVadScore: ({ vadScore }) => { lat.vadSeen = true; if (vadScore > 0.6) userSpokeNow(); },
+        onMessage: ({ message, source, role }) => addMsg((role || source) === "user" ? "user" : "ai", message),
+        onError: (message) => console.warn("[ElevenLabs]", message),
+        onDisconnect: (details) => {
+          const reason = details && details.reason;
+          cleanup();
+          if (endedBy === "user") return showBye();
+          const elapsed = (Date.now() - startAt) / 1000;
+          if (reason === "agent" && session.maxSeconds && elapsed >= session.maxSeconds - 15) return showEnd(t().timeTitle, t().timeText);
+          if (reason === "agent" && details.closeReason) return showEnd(t().lostTitle, details.closeReason + ". " + t().lostText);
+          if (reason === "error") return showEnd(t().lostTitle, (details.message ? details.message + ". " : "") + t().lostText);
+          showBye();
+        },
+      });
+      // Nếu "onConnect" đã chạy trước khi gán conv thì cập nhật lại giao diện.
+      refreshStatus();
+      cancelAnimationFrame(rafId); rafId = requestAnimationFrame(loop);
+    } catch (e) {
+      conv = null;
+      showEnd(t().errorTitle, String((e && e.message) || e));
+    } finally {
+      starting = false;
+    }
+  }
+
+  function cleanup() {
+    clearInterval(timerId); timerId = null;
+    cancelAnimationFrame(rafId);
+    conv = null;
+  }
+  async function stop() {
+    endedBy = "user";
+    const c = conv;
+    if (!c) return showBye();
+    try { await c.endSession(); } catch {}
+    if (conv) { cleanup(); showBye(); }
+  }
+  function summaryHtml() {
+    const L = lat.list;
+    if (!L.length) return "";
+    const avg = L.reduce((a, b) => a + b, 0) / L.length;
+    return t().summary(fmt(avg), fmt(Math.min(...L)), L.length);
+  }
+  function showEnd(title, text) {
+    $("end-title").textContent = title; $("end-text").textContent = text;
+    const sum = summaryHtml();
+    $("end-summary").innerHTML = sum; $("end-summary").classList.toggle("hidden", !sum);
+    $("btn-home").textContent = t().home;
+    show("end");
+  }
+  function showBye() { showEnd(t().byeTitle, t().byeText(callName() || (lang === "vi" ? getAddress() : ""))); }
+
+  $("start-vi").onclick = () => start("vi");
+  $("start-en").onclick = () => start("en");
+  $("btn-end").onclick = stop;
+  $("btn-home").onclick = () => { document.documentElement.lang = "vi"; show("home"); };
+  $("btn-mic").onclick = () => {
+    if (!conv) return;
+    muted = !muted;
+    try { conv.setMicMuted(muted); } catch {}
+    $("btn-mic").setAttribute("aria-pressed", String(muted));
+    $("mic-label").textContent = muted ? t().unmute : t().mute;
+    if (muted) lat.awaiting = false;
+    refreshStatus();
+  };
+  window.addEventListener("pagehide", () => { if (conv) { endedBy = "user"; try { conv.endSession(); } catch {} } });
+})();
+</script>
+</body>
+</html>

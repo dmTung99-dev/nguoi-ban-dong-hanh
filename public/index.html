@@ -295,7 +295,7 @@
         </div>
       </div>
 
-      <p class="footnote">Đây là trợ lý trí tuệ nhân tạo, không thay thế bác sĩ hay người thân. Khi khẩn cấp, hãy gọi 115.</p>
+      <p class="footnote">Đây là trợ lý trí tuệ nhân tạo, không thay thế bác sĩ hay người thân. Khi khẩn cấp, hãy gọi 115.<br /><a href="/voice" id="link-voice" style="color:var(--primary)">Bản chỉ có giọng nói (không hình)</a></p>
     </section>
 
     <!-- ===== Màn hình trò chuyện ===== -->
@@ -458,6 +458,7 @@
   if (urlCode) store.set("accessCode", urlCode);
   const accessCode = urlCode || store.get("accessCode", "");
   const authHeaders = accessCode ? { "X-Access-Code": accessCode } : {};
+  if (accessCode) document.getElementById("link-voice").href = "/voice?code=" + encodeURIComponent(accessCode);
 
   // ---------- Kiểm tra cấu hình máy chủ ----------
   let personaName = "Mai";

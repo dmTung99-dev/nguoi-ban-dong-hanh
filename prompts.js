@@ -82,4 +82,13 @@ OPENING
 Start with a warm greeting and ask how ${callName === "the person you are talking with" ? "they are" : userName + " is"} doing today.`;
 }
 
-module.exports = { buildSystemPrompt };
+// Câu chào đầu tiên (bản chỉ có giọng dùng để AI nói ngay khi kết nối).
+function firstMessage({ lang, personaName, userName, address }) {
+  if (lang === "en") return `Hello${userName ? " " + userName : ""}! I'm ${personaName}. How are you feeling today?`;
+  const self = address === "anh" || address === "chị" ? "em" : "cháu";
+  const Self = self.charAt(0).toUpperCase() + self.slice(1);
+  const callName = userName ? `${address} ${userName}` : address;
+  return `Dạ, ${self} chào ${callName} ạ. ${Self} là ${personaName} đây. Hôm nay ${callName} thấy trong người thế nào ạ?`;
+}
+
+module.exports = { buildSystemPrompt, firstMessage };

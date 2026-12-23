@@ -94,6 +94,18 @@ Mở đường dẫn này trên điện thoại hoặc máy tính bảng của �
 - Muốn đổi giọng, mã truy cập hay key: vào Render, chọn web của bạn, mở mục **Environment**, sửa rồi lưu. Render sẽ tự chạy lại.
 - Không có ai dùng được nếu không có mã đúng. Ngoài ra web tự giới hạn tối đa 20 phiên mỗi giờ (`MAX_SESSIONS_PER_HOUR`) để không tiêu hết số phút Anam.
 
+## 5b. Bản chỉ có giọng nói (không avatar)
+
+Trang `/voice` (ví dụ `https://nguoi-ban-dong-hanh.netlify.app/voice?code=...`) là bản demo chỉ có giọng, chạy bằng ElevenLabs Agents với Claude làm bộ não:
+
+- Giọng ElevenLabs theo miền Bắc / Trung / Nam, mô hình giọng Eleven v4 Turbo.
+- Bộ não chọn được: Claude Haiku 5.5 (nhanh) hoặc Claude Sonnet 5.5.
+- Có đồng hồ đo độ trễ: từ lúc người dùng ngừng nói đến khi nghe AI trả lời.
+
+Cách bật: tạo API key ở https://elevenlabs.io/app/settings/api-keys (bật quyền ElevenAgents), thêm biến `ELEVENLABS_API_KEY` trên Netlify rồi deploy lại. Máy chủ tự tạo agent trong tài khoản ElevenLabs ở lần trò chuyện đầu tiên.
+
+Lưu ý: gói miễn phí của ElevenLabs không dùng được giọng trong Voice Library qua API, nên các giọng miền có thể cần gói trả phí.
+
 ## 6. Tùy chỉnh
 
 | Muốn đổi | Sửa ở đâu |

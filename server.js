@@ -5,6 +5,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const { buildSystemPrompt } = require("./prompts");
+const voiceAgent = require("./voice-agent");
 
 // ---------- Đọc file .env (không cần thư viện dotenv) ----------
 function loadEnv(file) {
@@ -341,11 +342,48 @@ async function handleSessionToken(req, res) {
   }
 }
 
+// ---------- Bản chỉ có giọng (ElevenLabs) ----------
+async function handleVoiceToken(req, res) {
+  const cfg = config();
+  if (!accessOk(req)) {
+    return sendJson(res, 403, { error: "bad_code", message: "Đường dẫn chưa đúng. Hãy nhờ người thân gửi lại đường dẫn đầy đủ." });
+  }
+  if (overLimit()) {
+    return sendJson(res, 429, { error: "too_many", message: "Vừa rồi đã trò chuyện nhiều lần. Hãy nghỉ một lát rồi quay lại sau nhé." });
+  }
+  if (!voiceAgent.apiKey()) {
+    return sendJson(res, 500, { error: "missing_api_key", message: "Chưa có ELEVENLABS_API_KEY. Người quản lý cần thêm API key của ElevenLabs trên Netlify." });
+  }
+  let body = {};
+  try {
+    body = JSON.parse((await readBody(req)) || "{}");
+  } catch {
+    return sendJson(res, 400, { error: "bad_request", message: "Dữ liệu gửi lên không hợp lệ." });
+  }
+  const lang = body.lang === "en" ? "en" : "vi";
+  try {
+    const session = await voiceAgent.startVoiceSession({
+      personaName: cfg.personaName,
+      lang,
+      userName: clean(body.name, 40),
+      address: ADDRESS_TERMS.includes(body.address) ? body.address : "bác",
+      region: REGIONS[body.region] ? body.region : "bac",
+      brain: body.brain === "smart" ? "smart" : "fast",
+    });
+    recent.push(Date.now());
+    return sendJson(res, 200, session);
+  } catch (err) {
+    console.error("[ElevenLabs]", err.message);
+    return sendJson(res, 502, { error: "eleven_error", status: err.status, message: voiceAgent.friendlyVoiceError(err, lang) });
+  }
+}
+
 function handleConfig(req, res) {
   const cfg = config();
   sendJson(res, 200, {
     accessOk: accessOk(req),
     hasApiKey: Boolean(cfg.apiKey),
+    hasVoiceKey: Boolean(voiceAgent.apiKey()),
     personaName: cfg.personaName,
     languages: { vi: true, en: true }, // giọng được tự chọn nếu chưa đặt ID
   });
@@ -365,7 +403,7 @@ const MIME = {
 
 function serveStatic(req, res) {
   const urlPath = decodeURIComponent(new URL(req.url, "http://x").pathname);
-  const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
+  const rel = urlPath === "/" ? "index.html" : urlPath === "/voice" ? "voice.html" : urlPath.replace(/^\/+/, "");
   const file = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!file.startsWith(PUBLIC_DIR)) {
     res.writeHead(403);
@@ -390,6 +428,7 @@ async function handleRequest(req, res, { serveFiles = true } = {}) {
   if (route) pathname = "/api/" + route;
   try {
     if (pathname === "/api/session-token" && req.method === "POST") return await handleSessionToken(req, res);
+    if (pathname === "/api/voice-token" && req.method === "POST") return await handleVoiceToken(req, res);
     if (pathname === "/api/config" && req.method === "GET") return handleConfig(req, res);
     if (pathname === "/healthz" || pathname === "/api/healthz") { res.writeHead(200); return res.end("ok"); }
     if (serveFiles && req.method === "GET") return serveStatic(req, res);
