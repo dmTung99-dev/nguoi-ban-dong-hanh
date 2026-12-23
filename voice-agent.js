@@ -54,7 +54,7 @@ async function el(path, { method = "GET", body } = {}) {
 }
 
 // Cấu hình chung của agent. Phần riêng từng cuộc gọi đi qua "overrides".
-function agentBody(personaName) {
+function agentBody(personaName, baseVoiceId) {
   return {
     name: AGENT_NAME,
     tags: ["nguoi-ban-dong-hanh"],
@@ -68,7 +68,7 @@ function agentBody(personaName) {
           temperature: 0.6,
         },
       },
-      tts: { model_id: TTS_MODEL, voice_id: VOICES.bac },
+      tts: { model_id: TTS_MODEL, ...(baseVoiceId ? { voice_id: baseVoiceId } : {}) },
       turn: { turn_eagerness: "normal" },
       conversation: {
         max_duration_seconds: MAX_SECONDS,
@@ -86,6 +86,40 @@ function agentBody(personaName) {
   };
 }
 
+// ---------- Giọng có trong tài khoản ----------
+let voiceCache = { at: 0, list: null };
+async function accountVoices() {
+  if (voiceCache.list && Date.now() - voiceCache.at < 5 * 60_000) return voiceCache.list;
+  try {
+    const d = await el("/v1/voices");
+    voiceCache = { at: Date.now(), list: d.voices || [] };
+    return voiceCache.list;
+  } catch (e) {
+    console.warn("[ElevenLabs] Không đọc được danh sách giọng (API key cần quyền Voices: Read):", e.message);
+    return null;
+  }
+}
+
+// Giọng thay thế: ưu tiên giọng tiếng Việt có trong tài khoản, rồi giọng nữ mặc định của ElevenLabs.
+function pickFallback(list, lang) {
+  const text = (v) => (v.name + " " + JSON.stringify(v.labels || {}) + " " + (v.description || "")).toLowerCase();
+  const female = (v) => /female|nữ/.test(JSON.stringify(v.labels || {}).toLowerCase());
+  const vi = list.filter((v) => /vietnam|tiếng việt|"vi"|language":"vi/.test(text(v)));
+  if (lang === "vi" && vi.length) return vi.find(female) || vi[0];
+  return list.find((v) => v.category === "premade" && female(v)) || list.find((v) => v.category === "premade") || list[0] || null;
+}
+
+async function resolveVoice(lang, region) {
+  const wanted = lang === "en" ? VOICES.en : VOICES[region] || VOICES.bac;
+  const list = await accountVoices();
+  if (!list) return { voiceId: wanted, fallback: false };
+  const hit = list.find((v) => v.voice_id === wanted);
+  if (hit) return { voiceId: wanted, voiceName: hit.name, fallback: false };
+  const fb = pickFallback(list, lang);
+  console.warn(`[ElevenLabs] Giọng ${wanted} chưa có trong tài khoản (cần bấm "Add" trong Voice Library). Tạm dùng: ${fb ? fb.name + " (" + fb.voice_id + ")" : "giọng mặc định của agent"}`);
+  return { voiceId: fb ? fb.voice_id : "", voiceName: fb ? fb.name : "", fallback: true, wanted };
+}
+
 let agentId = "";
 let agentPromise = null;
 
@@ -96,9 +130,11 @@ async function ensureAgent(personaName) {
   agentPromise = (async () => {
     const fixed = process.env.ELEVEN_AGENT_ID;
     if (fixed) return (agentId = fixed); // agent do bạn tự dựng: giữ nguyên cấu hình của bạn
-    const body = agentBody(personaName);
-    const list = await el(`/v1/convai/agents?page_size=50&search=${encodeURIComponent(AGENT_NAME)}`);
-    const found = (list.agents || []).find((a) => a.name === AGENT_NAME);
+    const list = await accountVoices();
+    const base = (list && (list.find((v) => v.voice_id === VOICES.bac) || pickFallback(list, "vi"))) || null;
+    const body = agentBody(personaName, base && base.voice_id);
+    const agents = await el(`/v1/convai/agents?page_size=50&search=${encodeURIComponent(AGENT_NAME)}`);
+    const found = (agents.agents || []).find((a) => a.name === AGENT_NAME);
     if (found) {
       await el(`/v1/convai/agents/${found.agent_id}`, { method: "PATCH", body });
       console.log(`[ElevenLabs] Dùng agent có sẵn ${found.agent_id}`);
@@ -120,13 +156,16 @@ async function startVoiceSession({ personaName, lang, userName, address, region,
   const id = await ensureAgent(personaName);
   const { token } = await el(`/v1/convai/conversation/token?agent_id=${encodeURIComponent(id)}`);
   if (!token) throw new ElevenError(502, "Không nhận được conversation token");
-  const voiceId = lang === "en" ? VOICES.en : VOICES[region] || VOICES.bac;
+  const voice = await resolveVoice(lang, region);
+  const voiceId = voice.voiceId;
   const llm = LLMS[brain] || LLMS.fast;
-  console.log(`[ElevenLabs] Phiên mới: ${lang}/${region || "-"} giọng ${voiceId}, ${llm}`);
+  console.log(`[ElevenLabs] Phiên mới: ${lang}/${region || "-"} giọng ${voice.voiceName || ""} (${voiceId || "mặc định"}), ${llm}`);
   return {
     token,
     llm,
     voiceId,
+    voiceName: voice.voiceName || "",
+    voiceFallback: voice.fallback,
     maxSeconds: MAX_SECONDS,
     overrides: {
       agent: {
@@ -134,7 +173,7 @@ async function startVoiceSession({ personaName, lang, userName, address, region,
         firstMessage: firstMessage({ lang, personaName, userName, address }),
         prompt: { prompt: buildSystemPrompt({ lang, personaName, userName, address, region }), llm },
       },
-      tts: { voiceId },
+      ...(voiceId ? { tts: { voiceId } } : {}),
     },
   };
 }
@@ -150,6 +189,8 @@ function friendlyVoiceError(err, lang) {
     return vi
       ? "API key của ElevenLabs chưa được cấp quyền dùng Agents. Hãy tạo key mới và bật quyền ElevenAgents (Write)."
       : "The ElevenLabs API key lacks Agents permission.";
+  if (d.includes("voice") && d.includes("not found"))
+    return vi ? "Giọng nói chưa có trong tài khoản ElevenLabs. Hãy thêm giọng từ Voice Library rồi thử lại." : "That voice is not in the ElevenLabs account.";
   if (s === 402 || d.includes("quota") || d.includes("credits") || d.includes("limit"))
     return vi ? "Tài khoản ElevenLabs đã hết lượt dùng hoặc đang quá giới hạn. Hãy thử lại sau." : "ElevenLabs quota or limit reached.";
   return vi ? "Không kết nối được với ElevenLabs. Vui lòng thử lại sau." : "Could not connect to ElevenLabs. Please try again.";

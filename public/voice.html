@@ -525,6 +525,7 @@
           showBye();
         },
       });
+      if (session.voiceFallback) $("brain-badge").textContent += lang === "vi" ? " · giọng tạm thay thế" : " · fallback voice";
       // Nếu "onConnect" đã chạy trước khi gán conv thì cập nhật lại giao diện.
       refreshStatus();
       cancelAnimationFrame(rafId); rafId = requestAnimationFrame(loop);
