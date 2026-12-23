@@ -2,10 +2,11 @@
 const { handleRequest } = require("../../server.js");
 
 exports.handler = async (event) => {
-  let pathname = new URL(event.rawUrl || "http://x" + event.path).pathname;
-  pathname = pathname.replace(/^\/\.netlify\/functions\/api/, "/api");
+  const u = new URL(event.rawUrl || "http://x" + event.path);
+  let pathname = u.pathname.replace(/^\/\.netlify\/functions\/api/, "/api");
+  const qs = event.rawQuery ? "?" + event.rawQuery : u.search || "";
 
-  const req = { method: event.httpMethod, url: pathname, headers: event.headers || {} };
+  const req = { method: event.httpMethod, url: pathname + qs, headers: event.headers || {} };
   if (event.httpMethod === "POST") {
     req.body = event.isBase64Encoded ? Buffer.from(event.body || "", "base64").toString("utf8") : event.body || "";
   }
