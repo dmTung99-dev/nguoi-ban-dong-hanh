@@ -369,6 +369,7 @@ async function handleVoiceToken(req, res) {
       address: ADDRESS_TERMS.includes(body.address) ? body.address : "bác",
       region: REGIONS[body.region] ? body.region : "bac",
       brain: body.brain === "smart" ? "smart" : "fast",
+      attempt: Math.max(0, Math.min(3, Number(body.attempt) || 0)),
     });
     recent.push(Date.now());
     return sendJson(res, 200, session);

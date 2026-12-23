@@ -22,6 +22,10 @@ const VOICES = {
 };
 
 const TTS_MODEL = process.env.ELEVEN_TTS_MODEL || "eleven_v4_turbo";
+// Các bước lùi khi ElevenLabs từ chối mở cuộc gọi (thường do giới hạn của gói):
+// 1 = giọng mặc định của ElevenLabs, 2 = thêm LLM phổ thông, 3 = thêm mô hình giọng Flash v2.5.
+const SAFE_LLM = process.env.ELEVEN_LLM_SAFE || "gpt-4o-mini";
+const SAFE_TTS = process.env.ELEVEN_TTS_SAFE || "eleven_flash_v2_5";
 const MAX_SECONDS = Number(process.env.VOICE_MAX_SECONDS || 600);
 
 function apiKey() {
@@ -79,7 +83,7 @@ function agentBody(personaName, baseVoiceId) {
       overrides: {
         conversation_config_override: {
           agent: { first_message: true, language: true, prompt: { prompt: true, llm: true } },
-          tts: { voice_id: true },
+          tts: { voice_id: true, model_id: true },
         },
       },
     },
@@ -152,20 +156,29 @@ async function ensureAgent(personaName) {
 }
 
 // Tạo mã cho một cuộc trò chuyện WebRTC và phần ghi đè gửi kèm.
-async function startVoiceSession({ personaName, lang, userName, address, region, brain }) {
+async function startVoiceSession({ personaName, lang, userName, address, region, brain, attempt = 0 }) {
   const id = await ensureAgent(personaName);
   const { token } = await el(`/v1/convai/conversation/token?agent_id=${encodeURIComponent(id)}`);
   if (!token) throw new ElevenError(502, "Không nhận được conversation token");
-  const voice = await resolveVoice(lang, region);
+  let voice = await resolveVoice(lang, region);
+  if (attempt >= 1) {
+    const list = (await accountVoices()) || [];
+    const fem = (v) => /female/.test(JSON.stringify(v.labels || {}).toLowerCase());
+    const pre = list.find((v) => v.category === "premade" && fem(v)) || list.find((v) => v.category === "premade");
+    if (pre) voice = { voiceId: pre.voice_id, voiceName: pre.name, fallback: true };
+  }
   const voiceId = voice.voiceId;
-  const llm = LLMS[brain] || LLMS.fast;
-  console.log(`[ElevenLabs] Phiên mới: ${lang}/${region || "-"} giọng ${voice.voiceName || ""} (${voiceId || "mặc định"}), ${llm}`);
+  const llm = attempt >= 2 ? SAFE_LLM : LLMS[brain] || LLMS.fast;
+  const ttsModel = attempt >= 3 ? SAFE_TTS : "";
+  console.log(`[ElevenLabs] Phiên mới (cách ${attempt}): ${lang}/${region || "-"} giọng ${voice.voiceName || ""} (${voiceId || "mặc định"}), ${llm}${ttsModel ? ", " + ttsModel : ""}`);
   return {
     token,
     llm,
     voiceId,
     voiceName: voice.voiceName || "",
     voiceFallback: voice.fallback,
+    attempt,
+    ttsModel: ttsModel || TTS_MODEL,
     maxSeconds: MAX_SECONDS,
     overrides: {
       agent: {
@@ -173,7 +186,7 @@ async function startVoiceSession({ personaName, lang, userName, address, region,
         firstMessage: firstMessage({ lang, personaName, userName, address }),
         prompt: { prompt: buildSystemPrompt({ lang, personaName, userName, address, region }), llm },
       },
-      ...(voiceId ? { tts: { voiceId } } : {}),
+      ...(voiceId || ttsModel ? { tts: { ...(voiceId ? { voiceId } : {}), ...(ttsModel ? { modelId: ttsModel } : {}) } } : {}),
     },
   };
 }
@@ -181,7 +194,7 @@ async function startVoiceSession({ personaName, lang, userName, address, region,
 // Ghi lại vì sao cuộc trò chuyện kết thúc (lấy thêm chi tiết từ ElevenLabs nếu có mã cuộc gọi).
 async function reportEnd(info) {
   const safe = (v, n = 300) => String(v == null ? "" : v).slice(0, n);
-  console.log(`[ElevenLabs] Kết thúc sau ${Number(info.elapsed) || 0}s: reason=${safe(info.reason, 40)} code=${safe(info.closeCode, 10)} closeReason=${safe(info.closeReason)} message=${safe(info.message)} errors=${safe(info.errors, 600)}`);
+  console.log(`[ElevenLabs] Kết thúc (cách ${Number(info.attempt) || 0}) sau ${Number(info.elapsed) || 0}s: reason=${safe(info.reason, 40)} code=${safe(info.closeCode, 10)} closeReason=${safe(info.closeReason)} message=${safe(info.message)} errors=${safe(info.errors, 600)}`);
   const id = /^[A-Za-z0-9_-]{6,80}$/.test(info.conversationId || "") ? info.conversationId : "";
   if (!id) return;
   for (let i = 0; i < 3; i++) {

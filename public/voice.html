@@ -455,7 +455,13 @@
   };
 
   // ---------- Bắt đầu ----------
-  async function start(chosenLang) {
+  // Nếu ElevenLabs từ chối mở cuộc gọi, tự thử cách "nhẹ" hơn (tối đa 3 lần). Nhớ cách đã chạy được trong 1 giờ.
+  const MAX_ATTEMPT = 3;
+  function savedAttempt() {
+    try { const a = JSON.parse(store.get("voiceAttempt", "null")); if (a && Date.now() - a.at < 3600_000) return a.n; } catch {}
+    return 0;
+  }
+  async function start(chosenLang, attempt = savedAttempt()) {
     if (starting || conv) return;
     starting = true; lang = chosenLang; muted = false; mode = "listening"; endedBy = ""; convId = ""; errors = []; startAt = Date.now();
     lat.list = []; lat.awaiting = false; lat.lastSpeech = 0; lat.vadSeen = false; renderLatency();
@@ -487,7 +493,7 @@
       const r = await fetch("/api/voice-token", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
-        body: JSON.stringify({ lang, name: nameInput.value.trim(), address: getAddress(), region: getRegion(), brain: getBrain() }),
+        body: JSON.stringify({ lang, name: nameInput.value.trim(), address: getAddress(), region: getRegion(), brain: getBrain(), attempt }),
       });
       session = await r.json().catch(() => ({}));
       if (!r.ok || !session.token) throw new Error(session.message || "Không lấy được mã kết nối.");
@@ -496,8 +502,10 @@
       return showEnd(t().errorTitle, e.message);
     }
 
+    let dead = false;
+    const connectAt = Date.now();
     try {
-      conv = await Conversation.startSession({
+      const c = await Conversation.startSession({
         conversationToken: session.token,
         connectionType: "webrtc",
         overrides: session.overrides,
@@ -516,6 +524,7 @@
         onMessage: ({ message, source, role }) => addMsg((role || source) === "user" ? "user" : "ai", message),
         onError: (message, ctx) => { console.warn("[ElevenLabs]", message, ctx); errors.push(String(message).slice(0, 200)); },
         onDisconnect: (details) => {
+          dead = true;
           const reason = details && details.reason;
           const elapsedS = Math.round((Date.now() - startAt) / 1000);
           try { convId = convId || (conv && conv.getId && conv.getId()) || ""; } catch {}
@@ -523,13 +532,18 @@
             fetch("/api/voice-report", {
               method: "POST", keepalive: true,
               headers: { "Content-Type": "application/json", ...authHeaders },
-              body: JSON.stringify({ conversationId: convId, reason: endedBy === "user" ? "user" : reason, elapsed: elapsedS,
+              body: JSON.stringify({ attempt, conversationId: convId, reason: endedBy === "user" ? "user" : reason, elapsed: elapsedS,
                 closeCode: details && details.closeCode, closeReason: details && details.closeReason,
                 message: details && details.message, errors: errors.join(" | ") }),
             }).catch(() => {});
           } catch {}
           cleanup();
           if (endedBy === "user") return showBye();
+          if (reason === "error" && (Date.now() - connectAt) < 8000 && attempt < MAX_ATTEMPT) {
+            const retry = () => (starting ? setTimeout(retry, 200) : start(lang, attempt + 1));
+            setTimeout(retry, 300);
+            return setState("connecting", lang === "vi" ? "Đang thử cách kết nối khác…" : "Trying another way to connect…");
+          }
           const elapsed = (Date.now() - startAt) / 1000;
           if (reason === "agent" && session.maxSeconds && elapsed >= session.maxSeconds - 15) return showEnd(t().timeTitle, t().timeText);
           if (reason === "agent" && details.closeReason) return showEnd(t().lostTitle, details.closeReason + ". " + t().lostText);
@@ -538,6 +552,10 @@
           showBye();
         },
       });
+      if (dead) { try { c.endSession(); } catch {} return; }
+      conv = c;
+      if (attempt > 0) store.set("voiceAttempt", JSON.stringify({ n: attempt, at: Date.now() }));
+      if (session.attempt >= 2) $("brain-badge").textContent = session.llm;
       if (session.voiceFallback) $("brain-badge").textContent += lang === "vi" ? " · giọng tạm thay thế" : " · fallback voice";
       // Nếu "onConnect" đã chạy trước khi gán conv thì cập nhật lại giao diện.
       refreshStatus();
