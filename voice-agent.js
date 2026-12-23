@@ -178,6 +178,36 @@ async function startVoiceSession({ personaName, lang, userName, address, region,
   };
 }
 
+// Ghi lại vì sao cuộc trò chuyện kết thúc (lấy thêm chi tiết từ ElevenLabs nếu có mã cuộc gọi).
+async function reportEnd(info) {
+  const safe = (v, n = 300) => String(v == null ? "" : v).slice(0, n);
+  console.log(`[ElevenLabs] Kết thúc sau ${Number(info.elapsed) || 0}s: reason=${safe(info.reason, 40)} code=${safe(info.closeCode, 10)} closeReason=${safe(info.closeReason)} message=${safe(info.message)} errors=${safe(info.errors, 600)}`);
+  const id = /^[A-Za-z0-9_-]{6,80}$/.test(info.conversationId || "") ? info.conversationId : "";
+  if (!id) return;
+  for (let i = 0; i < 3; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    try {
+      const c = await el(`/v1/convai/conversations/${id}`);
+      const m = c.metadata || {};
+      const pick = {
+        status: c.status,
+        termination_reason: m.termination_reason,
+        error: m.error,
+        warnings: m.warnings,
+        duration: m.call_duration_secs,
+        feedback: m.feedback && m.feedback.overall_score,
+        turns: (c.transcript || []).length,
+        first: (c.transcript || []).slice(0, 2).map((t) => `${t.role}: ${String(t.message || "").slice(0, 80)}`),
+      };
+      console.log(`[ElevenLabs] Chi tiết cuộc gọi ${id}: ${JSON.stringify(pick).slice(0, 1500)}`);
+      if (c.status !== "in-progress" && c.status !== "processing") return;
+    } catch (e) {
+      console.warn(`[ElevenLabs] Không đọc được chi tiết cuộc gọi ${id}:`, e.message);
+      return;
+    }
+  }
+}
+
 // Đổi lỗi kỹ thuật thành câu dễ hiểu.
 function friendlyVoiceError(err, lang) {
   const vi = lang !== "en";
@@ -196,4 +226,4 @@ function friendlyVoiceError(err, lang) {
   return vi ? "Không kết nối được với ElevenLabs. Vui lòng thử lại sau." : "Could not connect to ElevenLabs. Please try again.";
 }
 
-module.exports = { apiKey, startVoiceSession, friendlyVoiceError, LLMS, VOICES };
+module.exports = { apiKey, startVoiceSession, reportEnd, friendlyVoiceError, LLMS, VOICES };

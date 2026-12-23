@@ -429,6 +429,13 @@ async function handleRequest(req, res, { serveFiles = true } = {}) {
   try {
     if (pathname === "/api/session-token" && req.method === "POST") return await handleSessionToken(req, res);
     if (pathname === "/api/voice-token" && req.method === "POST") return await handleVoiceToken(req, res);
+    if (pathname === "/api/voice-report" && req.method === "POST") {
+      if (!accessOk(req)) return sendJson(res, 403, { error: "bad_code" });
+      let info = {};
+      try { info = JSON.parse((await readBody(req, 5000)) || "{}"); } catch {}
+      await voiceAgent.reportEnd(info);
+      return sendJson(res, 200, { ok: true });
+    }
     if (pathname === "/api/config" && req.method === "GET") return handleConfig(req, res);
     if (pathname === "/healthz" || pathname === "/api/healthz") { res.writeHead(200); return res.end("ok"); }
     if (serveFiles && req.method === "GET") return serveStatic(req, res);

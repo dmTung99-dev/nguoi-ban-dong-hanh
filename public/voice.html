@@ -381,7 +381,7 @@
 
   // ---------- Trạng thái cuộc gọi ----------
   let lang = "vi", conv = null, starting = false, muted = false, mode = "listening";
-  let timerId = null, startAt = 0, rafId = 0, endedBy = "";
+  let timerId = null, startAt = 0, rafId = 0, endedBy = "", convId = "", errors = [];
   const t = () => T[lang];
   const callName = () => {
     const n = nameInput.value.trim();
@@ -457,7 +457,7 @@
   // ---------- Bắt đầu ----------
   async function start(chosenLang) {
     if (starting || conv) return;
-    starting = true; lang = chosenLang; muted = false; mode = "listening"; endedBy = "";
+    starting = true; lang = chosenLang; muted = false; mode = "listening"; endedBy = ""; convId = ""; errors = []; startAt = Date.now();
     lat.list = []; lat.awaiting = false; lat.lastSpeech = 0; lat.vadSeen = false; renderLatency();
     document.documentElement.lang = lang;
     $("lat-title").textContent = t().latTitle; $("lat-note").textContent = t().latNote;
@@ -501,7 +501,8 @@
         conversationToken: session.token,
         connectionType: "webrtc",
         overrides: session.overrides,
-        onConnect: () => {
+        onConnect: ({ conversationId } = {}) => {
+          convId = conversationId || convId;
           startAt = Date.now();
           timerId = setInterval(() => {
             const s = Math.floor((Date.now() - startAt) / 1000);
@@ -513,14 +514,26 @@
         onModeChange: ({ mode: m }) => { mode = m; refreshStatus(); },
         onVadScore: ({ vadScore }) => { lat.vadSeen = true; if (vadScore > 0.6) userSpokeNow(); },
         onMessage: ({ message, source, role }) => addMsg((role || source) === "user" ? "user" : "ai", message),
-        onError: (message) => console.warn("[ElevenLabs]", message),
+        onError: (message, ctx) => { console.warn("[ElevenLabs]", message, ctx); errors.push(String(message).slice(0, 200)); },
         onDisconnect: (details) => {
           const reason = details && details.reason;
+          const elapsedS = Math.round((Date.now() - startAt) / 1000);
+          try { convId = convId || (conv && conv.getId && conv.getId()) || ""; } catch {}
+          try {
+            fetch("/api/voice-report", {
+              method: "POST", keepalive: true,
+              headers: { "Content-Type": "application/json", ...authHeaders },
+              body: JSON.stringify({ conversationId: convId, reason: endedBy === "user" ? "user" : reason, elapsed: elapsedS,
+                closeCode: details && details.closeCode, closeReason: details && details.closeReason,
+                message: details && details.message, errors: errors.join(" | ") }),
+            }).catch(() => {});
+          } catch {}
           cleanup();
           if (endedBy === "user") return showBye();
           const elapsed = (Date.now() - startAt) / 1000;
           if (reason === "agent" && session.maxSeconds && elapsed >= session.maxSeconds - 15) return showEnd(t().timeTitle, t().timeText);
           if (reason === "agent" && details.closeReason) return showEnd(t().lostTitle, details.closeReason + ". " + t().lostText);
+          if (reason === "agent" && elapsedS < 15) return showEnd(t().lostTitle, (errors[0] ? errors[0] + ". " : "") + t().lostText);
           if (reason === "error") return showEnd(t().lostTitle, (details.message ? details.message + ". " : "") + t().lostText);
           showBye();
         },
