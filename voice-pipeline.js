@@ -2,7 +2,12 @@
 //   Micro → STT (trình duyệt nối thẳng ElevenLabs bằng mã dùng một lần) → /api/voice-turn → Claude → TTS từng câu → loa
 // API key của ElevenLabs và Anthropic chỉ nằm ở máy chủ.
 
+const { Agent, fetch: netFetch } = require("undici");
 const { buildSystemPrompt, firstMessage } = require("./prompts");
+
+// Giữ kết nối mở giữa các lượt nói. Mặc định Node đóng sau 4 giây, nên lượt nào cũng phải kết nối lại; mạng rớt đúng gói đó là chậm thêm 1–2 giây.
+const dispatcher = new Agent({ keepAliveTimeout: 60_000, connect: { timeout: 10_000 } });
+const keepFetch = (url, init) => netFetch(url, { ...init, dispatcher });
 
 const EL_API = process.env.ELEVEN_API_URL || "https://api.elevenlabs.io";
 
@@ -42,7 +47,7 @@ class ServiceError extends Error {
 // ---------- ElevenLabs ----------
 async function eleven(path, { body, method = body ? "POST" : "GET", signal } = {}) {
   const timeout = AbortSignal.timeout(20_000);
-  const r = await fetch(EL_API + path, {
+  const r = await keepFetch(EL_API + path, {
     method,
     headers: { "xi-api-key": elevenKey(), ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
@@ -140,11 +145,20 @@ function anthropic() {
   if (client) return client;
   let Anthropic;
   try { Anthropic = require("@anthropic-ai/sdk"); } catch { throw new ServiceError("Anthropic", 500, "Chưa cài thư viện, hãy chạy: npm install", "no_sdk"); }
-  return (client = new Anthropic({ apiKey: claudeKey(), timeout: 30_000, maxRetries: 1 }));
+  return (client = new Anthropic({ apiKey: claudeKey(), timeout: 30_000, maxRetries: 1, fetch: keepFetch }));
+}
+// Mở sẵn kết nối tới Claude (yêu cầu xem thông tin mô hình, không tính tiền). Lỗi thì bỏ qua, lượt nói sẽ tự báo.
+async function warmClaude() {
+  if (!claudeKey()) return;
+  try { await anthropic().models.retrieve(LLMS.fast, {}, { timeout: 5000, maxRetries: 0 }); } catch { /* bỏ qua */ }
 }
 
 // Sonnet 5.5 trở lên: nếu bộ lọc an toàn từ chối nhầm thì API tự chuyển sang mô hình khác. Haiku không có tính năng này.
 const canFallback = (model) => /^claude-(sonnet-5-[56]|opus-5(-[56])?|fable-5-[12])$/.test(model);
+
+// Haiku 5.5 mặc định tự suy nghĩ trước ở một số lượt, làm chữ đầu tiên tới sau 1,4–3 giây thay vì khoảng 0,8 giây. Trò chuyện ngắn thì không cần.
+// Sonnet không nhận thiết lập này nên giữ nguyên.
+const canSkipThinking = (model) => model === "claude-haiku-5-5";
 
 function openClaude({ model, system, messages, signal }) {
   const body = {
@@ -152,6 +166,7 @@ function openClaude({ model, system, messages, signal }) {
     max_tokens: 4000,
     output_config: { effort: "low" }, // nói chuyện thường ngày: ưu tiên trả lời nhanh
     cache_control: { type: "ephemeral" },
+    ...(canSkipThinking(model) ? { thinking: { type: "disabled" } } : {}),
   };
   return canFallback(model)
     ? anthropic().beta.messages.stream({ ...body, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }, { signal })
@@ -266,6 +281,7 @@ async function runTurn({ lang, region, brain, personaName, userName, address, hi
       const stream = open({ model: LLMS[brain] || LLMS.fast, system: buildSystemPrompt({ ...who, region }), messages, signal: sig });
       let first = true;
       for await (const ev of stream) {
+        if (ev.type === "content_block_start" && ev.content_block.type === "thinking") log("Claude đang suy nghĩ trước khi trả lời (lượt này sẽ chậm hơn)");
         if (ev.type !== "content_block_delta" || ev.delta.type !== "text_delta") continue;
         if (first) { first = false; log("Claude bắt đầu trả lời"); }
         split.push(ev.delta.text).forEach(add);
@@ -286,7 +302,11 @@ async function runTurn({ lang, region, brain, personaName, userName, address, hi
   } catch (e) {
     const err = failed || e;
     stop.abort();
-    if (signal && signal.aborted) return log("Trình duyệt đã hủy lượt này (ngắt lời hoặc rời trang)"); // người dùng đã ngắt lời hoặc rời trang
+    if (signal && signal.aborted) { // người dùng đã ngắt lời hoặc rời trang
+      log("Trình duyệt đã hủy lượt này (ngắt lời hoặc rời trang)");
+      if (!deps.openClaude) warmClaude(); // hủy giữa chừng làm đứt kết nối: mở lại sẵn cho lượt sau
+      return;
+    }
     console.error(`${tag} +${Date.now() - t0}ms LỖI:`, err.message);
     emit({ type: "error", message: friendlyError(err, lang) });
   }
@@ -356,4 +376,4 @@ function probeStt(url) {
   });
 }
 
-module.exports = { elevenKey, claudeKey, sttUrl, resolveVoice, warmVoice, logging, runTurn, diagnose, friendlyError, sentenceSplitter, toClaudeMessages, LLMS, MAX_SECONDS };
+module.exports = { elevenKey, claudeKey, sttUrl, resolveVoice, warmVoice, warmClaude, logging, runTurn, diagnose, friendlyError, sentenceSplitter, toClaudeMessages, LLMS, MAX_SECONDS };

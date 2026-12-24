@@ -227,6 +227,13 @@ test("đo độ trễ: tính cả đoạn nói nhỏ, bỏ tiếng ồn sau câu
   c.stop();
 });
 
+test("Haiku không suy nghĩ trước, Sonnet giữ nguyên", async () => {
+  for (const [brain, want] of [["fast", { type: "disabled" }], ["smart", undefined]]) {
+    await lines(await post("/api/voice-turn", { history: hello, brain }));
+    assert.deepEqual(state.claude.at(-1).body.thinking, want);
+  }
+});
+
 test("kết thúc cuộc gọi thì không tự trả lời lại nữa", async () => {
   const { c, sent } = fakeCall();
   c._committed("Tôi bị đau đầu");

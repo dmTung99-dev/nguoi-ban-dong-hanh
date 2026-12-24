@@ -385,6 +385,7 @@ async function handleVoiceSession(req, res) {
   if (v.resume ? overTurnLimit() : overLimit()) {
     return sendJson(res, 429, { error: "too_many", message: "Vừa rồi đã trò chuyện nhiều lần. Hãy nghỉ một lát rồi quay lại sau nhé." });
   }
+  if (!v.resume) voice.warmClaude(); // không cần chờ
   try {
     const [sttUrl, picked] = await Promise.all([voice.sttUrl(v.lang), voice.resolveVoice(v.lang, v.region)]);
     if (!v.resume) recent.push(Date.now());
