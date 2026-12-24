@@ -85,8 +85,29 @@ test("làm nóng giọng: chỉ đọc thử một lần cho mỗi giọng, lỗ
   assert.deepEqual(state.tts, ["Dạ."]);
 });
 
+test("ghi thời gian từng lượt ra CSV, không ghi nội dung, chặn dữ liệu lạ", async () => {
+  const fs = require("node:fs"), dir = fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "luot-")), file = dir + "/a/b.csv";
+  process.env.TURN_REPORT_FILE = file;
+  try {
+    const { callId } = await (await post("/api/voice-session", { region: "nam" })).json();
+    assert.match(callId, /^\d{8}-\d{6}-[0-9a-f]{4}$/);
+    const send = (o) => post("/api/voice-metric", { callId, region: "nam", history: [{ role: "user", text: "BÍ MẬT" }], ...o });
+    await send({ turn: 1, metric: { total: 5000.4, stt: 1000, resend: 2500, claude: 900, tts: 300, other: 300.4, sends: 2 } });
+    await send({ turn: 2, metric: null });
+    await send({ turn: 3, metric: { total: "=1+1", stt: -5 } });
+    assert.equal((await send({ turn: 1, callId: "a,b" })).status, 400);
+    const out = fs.readFileSync(file, "utf8"), rows = out.trim().split("\n").map((l) => l.split(","));
+    assert.equal(rows.length, 4);
+    assert.ok(rows.every((r) => r.length === 15));
+    assert.deepEqual(rows[1].slice(2), [callId, "1", "nam", "claude-haiku-5-5", "5000", "1000", "300", "1300", "900", "2500", "300", "2", V.TTS_MODEL]);
+    assert.deepEqual(rows[2].slice(6, 14), Array(8).fill(""));
+    assert.deepEqual(rows[3].slice(6, 14), Array(8).fill(""));
+    assert.ok(!out.includes("BÍ MẬT"));
+  } finally { delete process.env.TURN_REPORT_FILE; fs.rmSync(dir, { recursive: true }); }
+});
+
 test("sai mã truy cập bị chặn, không gọi Claude", async () => {
-  for (const p of ["/api/voice-session", "/api/voice-warm", "/api/voice-turn"]) assert.equal((await post(p, { history: hello }, {})).status, 403);
+  for (const p of ["/api/voice-session", "/api/voice-warm", "/api/voice-metric", "/api/voice-turn"]) assert.equal((await post(p, { history: hello }, {})).status, 403);
   assert.equal((await fetch(base + "/api/voice-diag")).status, 403);
   assert.equal(state.claude.length, 0);
 });
@@ -177,7 +198,7 @@ const wait = (n) => new Promise((r) => setTimeout(r, n));
 test("AI đang nghĩ mà STT nghe thêm chữ rồi không chốt câu: tự trả lời lại, không im lặng mãi", async () => {
   const { c, sent } = fakeCall();
   c._committed("Tôi bị đau đầu");
-  c._partial("ừm");
+  c._partial("cái");
   assert.equal(c.mode, "listening");
   await wait(100);
   assert.equal(sent.length, 2);
@@ -194,6 +215,46 @@ test("người dùng nói tiếp thật: chờ hết câu, trả lời gộp đ�
   await wait(100);
   assert.equal(sent.length, 2);
   assert.deepEqual(sent[1], [{ role: "user", text: "Tôi bị đau đầu và tay chân ê ẩm" }]);
+  c.stop();
+});
+
+test("tiếng đệm lẻ (Ừ, Dạ) khi AI đang nghĩ: không hủy câu trả lời, không hiện lên màn hình", () => {
+  const { c, sent } = fakeCall(), shown = [];
+  c.on.caption = (t) => shown.push(t);
+  c._committed("Tôi bị đau đầu");
+  for (const t of ["Ừ", "Dạ."]) { c._partial(t); c._committed(t); }
+  assert.equal(c.mode, "thinking");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(c.history, [{ role: "user", text: "Tôi bị đau đầu" }]);
+  assert.deepEqual(shown, []);
+  // Nói tiếp thật thì vẫn phải dừng lại để nghe.
+  c._partial("ừ và tay chân nữa");
+  assert.equal(c.mode, "listening");
+  assert.deepEqual(shown, ["ừ và tay chân nữa"]);
+  c.stop();
+});
+
+test("kết thúc cuộc gọi: log có tổng kết thời gian trung bình", (t) => {
+  const { c } = fakeCall(), out = [];
+  t.mock.method(console, "log", (...a) => out.push(a.join(" ")));
+  const d = { total: 3000, stt: 1500, resend: 0, claude: 900, tts: 300, other: 300 };
+  c.stats.turns.push(d, { ...d, total: 5000, resend: 2000 }); c.stats.resent = 1;
+  c.stop();
+  const s = out.join("\n");
+  assert.match(s, /2 lượt đo được, 0 lượt không đo được, 1 lượt phải gửi lại/);
+  assert.match(s, /Trung bình 4\.00s = ElevenLabs nghe 1\.50 \+ chờ gửi lại 1\.00/);
+  assert.match(s, /Nhanh nhất 3\.00s, chậm nhất 5\.00s/);
+});
+
+test("trả lời AI bằng một chữ (Dạ) vẫn được nhận, nhưng chỉ hiện khi đã chốt câu", () => {
+  const { c, sent } = fakeCall(), shown = [], said = [];
+  c.on.caption = (t) => shown.push(t); c.on.message = (r, t) => said.push(t);
+  c.history.push({ role: "assistant", text: "Bác ăn cơm chưa ạ?" });
+  c._partial("Dạ");
+  assert.deepEqual(shown, []);
+  c._committed("Dạ.");
+  assert.deepEqual(said, ["Dạ."]);
+  assert.equal(sent.length, 1);
   c.stop();
 });
 
@@ -217,13 +278,16 @@ test("đo độ trễ: tính cả đoạn nói nhỏ, bỏ tiếng ồn sau câu
   now = 3000; c._committed("Tôi đau đầu.");
   mic(3500, -40); // tiếng ồn khi đang chờ
   now = 4500; c._latency({ sentAt: 3000, timing: { claude: 900, tts: 300 } });
-  assert.deepEqual(got[0], { total: 2500, stt: 1000, claude: 900, tts: 300, other: 300 });
+  assert.deepEqual(got[0], { total: 2500, stt: 1000, resend: 0, claude: 900, tts: 300, other: 300, sends: 1 });
   c._latency({ sentAt: 5000, timing: null });
   assert.equal(got[1], null);
+  // Bị hủy rồi gửi lại: thời gian chờ đó không tính vào phần ElevenLabs.
+  c.speechEnd = 2000; now = 7000; c._latency({ sentAt: 5500, timing: { claude: 900, tts: 300 } });
+  assert.deepEqual([got[2].stt, got[2].resend, got[2].other], [1000, 2500, 300]);
   // Tiếng ồn kéo dài sau chữ cuối cùng không được coi là lời nói.
   mic(6000, -30); now = 6200; c._partial("đỡ rồi"); mic(7000, -45);
   now = 7100; c._committed("Đỡ rồi."); now = 8200; c._latency({ sentAt: 7100, timing: null });
-  assert.equal(got[2].total, 2000);
+  assert.equal(got[3].total, 2000);
   c.stop();
 });
 
@@ -237,7 +301,7 @@ test("Haiku không suy nghĩ trước, Sonnet giữ nguyên", async () => {
 test("kết thúc cuộc gọi thì không tự trả lời lại nữa", async () => {
   const { c, sent } = fakeCall();
   c._committed("Tôi bị đau đầu");
-  c._partial("ừm");
+  c._partial("cái");
   c.stop();
   await wait(100);
   assert.equal(sent.length, 1);

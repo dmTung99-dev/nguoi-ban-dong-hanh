@@ -311,7 +311,7 @@
       errorTitle: "Chưa kết nối được", home: "Về màn hình chính",
       latTitle: "Độ trễ phản hồi", latNote: "Tính từ lúc bạn ngừng nói đến khi nghe AI trả lời",
       l1: "Lượt vừa rồi", l2: "Trung bình", l3: "Nhanh nhất", l4: "Số lượt đo",
-      latParts: (stt, claude, tts, other) => `Chờ chốt câu ${stt} · Claude ${claude} · Giọng đọc ${tts} · Mạng ${other}`,
+      latParts: (stt, claude, tts, other, resend) => `ElevenLabs nghe ${stt} · Claude ${claude} · ElevenLabs đọc ${tts} · Mạng ${other}${resend ? ` · Chờ gửi lại ${resend}` : ""}`,
       summary: (avg, min, n) => `Độ trễ trung bình <b>${avg}</b>, nhanh nhất <b>${min}</b>, qua ${n} lượt.`,
     },
     en: {
@@ -326,7 +326,7 @@
       errorTitle: "Could not connect", home: "Back to start",
       latTitle: "Response latency", latNote: "From when you stop talking until you hear the reply",
       l1: "Last turn", l2: "Average", l3: "Fastest", l4: "Turns measured",
-      latParts: (stt, claude, tts, other) => `End of speech ${stt} · Claude ${claude} · Voice ${tts} · Network ${other}`,
+      latParts: (stt, claude, tts, other, resend) => `ElevenLabs listening ${stt} · Claude ${claude} · ElevenLabs voice ${tts} · Network ${other}${resend ? ` · Resend wait ${resend}` : ""}`,
       summary: (avg, min, n) => `Average latency <b>${avg}</b>, fastest <b>${min}</b>, over ${n} turns.`,
     },
   };
@@ -438,7 +438,7 @@
   function renderLatency() {
     const L = lat.list;
     $("lat-n").textContent = L.length;
-    $("lat-parts").textContent = lat.last ? t().latParts(fmt(lat.last.stt), fmt(lat.last.claude), fmt(lat.last.tts), fmt(lat.last.other)) : "";
+    $("lat-parts").textContent = lat.last ? t().latParts(fmt(lat.last.stt), fmt(lat.last.claude), fmt(lat.last.tts), fmt(lat.last.other), lat.last.sends > 1 && fmt(lat.last.resend)) : "";
     if (!L.length) { ["lat-last", "lat-avg", "lat-min"].forEach((id) => ($(id).textContent = "–")); $("bars").innerHTML = ""; return; }
     const avg = L.reduce((a, b) => a + b, 0) / L.length;
     $("lat-last").textContent = lat.last ? fmt(lat.last.total) : "–";
@@ -521,6 +521,7 @@
       if (no !== callNo) return abandon();
       if (!r.ok || !session.sttUrl) throw new Error(session.message || t().lostText);
       if (session.voiceFallback) $("brain-badge").textContent += lang === "vi" ? " · giọng tạm thay thế" : " · fallback voice";
+      let turnNo = 0;
       conv = new VoiceCall({
         ctx, stream, session, post, noise: getNoise(),
         on: {
@@ -537,7 +538,10 @@
           mode(m) { mode = m; if (m === "listening") setCaption(""); if (startAt) refreshStatus(); },
           message(role, text) { if (role === "user") { lat.last = null; renderLatency(); } addMsg(role, text); setCaption(text); },
           caption: setCaption,
-          latency(d) { lat.last = d; if (d) lat.list.push(d.total); renderLatency(); },
+          latency(d) {
+            lat.last = d; if (d) lat.list.push(d.total); renderLatency();
+            post("/api/voice-metric", { callId: session.callId, turn: ++turnNo, metric: d }).catch(() => {}); // lưu để làm báo cáo
+          },
           level(db) { micDb = db; },
           fail(message) { cleanup(); showEnd(t().lostTitle, (message ? message + " " : "") + t().lostText); },
         },

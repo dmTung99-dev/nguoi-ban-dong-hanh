@@ -25,7 +25,7 @@ const VOICES = {
 };
 
 // Flash v2.5 (eleven_flash_v2_5) tạo giọng nhanh hơn nhưng hay đọc sai dấu tiếng Việt ("ê ẩm" thành "ê ấm"), có câu còn đọc lặp hơn 10 giây.
-const TTS_MODEL = process.env.ELEVEN_TTS_MODEL || "eleven_v4_turbo";
+const TTS_MODEL = process.env.ELEVEN_TTS_MODEL || "eleven_flash_v2_5";
 // PCM 16 bit, một kênh: trình duyệt phát được từng mẩu nhỏ, không phải chờ đủ cả câu như mp3.
 const TTS_RATE = 24000;
 const AUDIO_BLOCK = TTS_RATE * 2 / 10; // gửi mỗi mẩu ít nhất 100 ms
@@ -214,7 +214,7 @@ const logging = { text: false };
 // ---------- Một lượt trả lời ----------
 // Câu đầu tiên kèm timing {claude, tts}: số ms chờ Claude viết xong câu đầu và chờ TTS ra tiếng đầu.
 // emit nhận lần lượt: {type:"sentence", text, rate, audio(base64 PCM)}, các mẩu tiếp theo của câu đó {type:"audio", audio}… rồi {type:"done"} hoặc {type:"error", message}.
-async function runTurn({ lang, region, brain, personaName, userName, address, history, signal, emit }, deps = {}) {
+async function runTurn({ lang, region, brain, personaName, userName, address, history, callId, turn, signal, emit }, deps = {}) {
   const say = deps.speak || speakStream;
   const open = deps.openClaude || openClaude;
   const voiceOf = deps.resolveVoice || resolveVoice;
@@ -226,6 +226,7 @@ async function runTurn({ lang, region, brain, personaName, userName, address, hi
   const t0 = Date.now(), tag = `[Voice ${Math.random().toString(36).slice(2, 6)}]`;
   const log = (m) => console.log(`${tag} +${Date.now() - t0}ms ${m}`);
 
+  if (callId) log(`Cuộc ${callId}, lượt gửi #${turn}`); // #số trùng với "Lượt #" trong log trình duyệt
   const jobs = [];
   let order = Promise.resolve(), failed = null, spoken = "";
   const add = (raw) => {
@@ -376,4 +377,4 @@ function probeStt(url) {
   });
 }
 
-module.exports = { elevenKey, claudeKey, sttUrl, resolveVoice, warmVoice, warmClaude, logging, runTurn, diagnose, friendlyError, sentenceSplitter, toClaudeMessages, LLMS, MAX_SECONDS };
+module.exports = { elevenKey, claudeKey, sttUrl, resolveVoice, warmVoice, warmClaude, logging, runTurn, diagnose, friendlyError, sentenceSplitter, toClaudeMessages, LLMS, TTS_MODEL, MAX_SECONDS };

@@ -375,6 +375,9 @@ async function voiceRequest(req, res) {
     brain: body.brain === "smart" ? "smart" : "fast",
     history: body.history,
     resume: body.resume === true,
+    callId: /^[\w-]{1,30}$/.test(body.callId) ? body.callId : "",
+    turn: Number.isInteger(body.turn) && body.turn > 0 && body.turn < 10000 ? body.turn : 0,
+    metric: body.metric,
   };
 }
 
@@ -389,12 +392,40 @@ async function handleVoiceSession(req, res) {
   try {
     const [sttUrl, picked] = await Promise.all([voice.sttUrl(v.lang), voice.resolveVoice(v.lang, v.region)]);
     if (!v.resume) recent.push(Date.now());
-    console.log(v.resume ? "[Voice] Nối lại STT cho cuộc đang gọi" : `[Voice] Mở cuộc mới: ${v.lang}, miền ${v.region}, ${voice.LLMS[v.brain]}`);
-    return sendJson(res, 200, { sttUrl, llm: voice.LLMS[v.brain], voiceFallback: picked.fallback, maxSeconds: voice.MAX_SECONDS });
+    console.log(v.resume ? "[Voice] Nối lại STT cho cuộc đang gọi" : `[Voice] Mở cuộc mới: ${v.lang}, miền ${v.region}, ${voice.LLMS[v.brain]}, đọc bằng ${voice.TTS_MODEL}`);
+    return sendJson(res, 200, { sttUrl, callId: callId(), llm: voice.LLMS[v.brain], voiceFallback: picked.fallback, maxSeconds: voice.MAX_SECONDS });
   } catch (err) {
     console.error("[ElevenLabs]", err.message);
     return sendJson(res, 502, { error: "voice_error", message: voice.friendlyError(err, v.lang) });
   }
+}
+
+// ---------- Thời gian từng lượt, để làm báo cáo ----------
+// Ghi vào file CSV (chỉ khi chạy trên máy mình, xem cuối file). Không ghi nội dung trò chuyện. Thời gian tính bằng mili giây.
+const two = (n) => String(n).padStart(2, "0");
+const day = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+const callId = (d = new Date()) => `${day(d).replace(/-/g, "")}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}-${crypto.randomBytes(2).toString("hex")}`;
+const TURN_HEADER = "Ngày,Giờ AI bắt đầu nói,Cuộc gọi,Lượt,Miền,Mô hình,Tổng (ms),ElevenLabs nghe và chốt câu (ms),ElevenLabs đọc (ms),Tổng ElevenLabs (ms),Claude (ms),Chờ gửi lại (ms),Mạng và đệm (ms),Số lần gửi,Mô hình đọc\n";
+async function handleVoiceMetric(req, res) {
+  const v = await voiceRequest(req, res);
+  if (!v) return;
+  if (!v.callId || !v.turn) return sendJson(res, 400, { error: "bad_request" });
+  const m = v.metric && typeof v.metric === "object" ? v.metric : null; // null: lượt này không đo được
+  const num = (x) => (m && Number.isFinite(x) && x >= 0 && x < 600_000 ? Math.round(x) : "");
+  const [total, stt, resend, claude, tts, other, sends] = ["total", "stt", "resend", "claude", "tts", "other", "sends"].map((k) => num(m && m[k]));
+  const eleven = stt === "" || tts === "" ? "" : stt + tts;
+  console.log(`[Cuộc ${v.callId}] Lượt ${v.turn}: ` + (total === "" ? "không đo được" : `${total}ms = ElevenLabs ${eleven} (nghe ${stt}, đọc ${tts}) + Claude ${claude} + mạng và đệm ${other}${sends > 1 ? ` + chờ gửi lại ${resend} (gửi ${sends} lần)` : ""}`));
+  const file = process.env.TURN_REPORT_FILE;
+  if (file) {
+    const d = new Date(), time = d.toTimeString().slice(0, 8);
+    const row = [day(d), time, v.callId, v.turn, v.lang === "en" ? "en" : v.region, voice.LLMS[v.brain], total, stt, tts, eleven, claude, resend, other, sends, voice.TTS_MODEL].join(",") + "\n";
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      // BOM ở đầu file để Excel đọc đúng tiếng Việt.
+      fs.appendFileSync(file, (fs.existsSync(file) ? "" : "\ufeff" + TURN_HEADER) + row);
+    } catch (e) { console.warn("[Báo cáo] Không ghi được file:", e.message); }
+  }
+  sendJson(res, 200, { ok: true });
 }
 
 // Trang /voice gọi khi vừa mở hoặc khi đổi miền, để giọng sẵn sàng trước lúc bấm nút trò chuyện.
@@ -470,6 +501,7 @@ async function handleRequest(req, res, { serveFiles = true } = {}) {
     if (pathname === "/api/session-token" && req.method === "POST") return await handleSessionToken(req, res);
     if (pathname === "/api/voice-session" && req.method === "POST") return await handleVoiceSession(req, res);
     if (pathname === "/api/voice-warm" && req.method === "POST") return await handleVoiceWarm(req, res);
+    if (pathname === "/api/voice-metric" && req.method === "POST") return await handleVoiceMetric(req, res);
     if (pathname === "/api/voice-turn" && req.method === "POST") return await handleVoiceTurn(req, res);
     if (pathname === "/api/voice-diag" && req.method === "GET") {
       if (!accessOk(req) && url.searchParams.get("code") !== process.env.ACCESS_CODE) return sendJson(res, 403, { error: "bad_code" });
@@ -493,6 +525,7 @@ module.exports = { handleRequest };
 if (require.main === module) {
   // Chỉ ghi nội dung trò chuyện khi chạy trên máy mình, không ghi trên Render, Netlify hay Vercel.
   voice.logging.text = !process.env.RENDER;
+  if (!process.env.RENDER) process.env.TURN_REPORT_FILE ||= path.join(__dirname, "docs", "bao-cao", "thoi-gian-tung-luot.csv");
   http.createServer((req, res) => handleRequest(req, res)).listen(PORT, () => {
     const cfg = config();
     console.log(`\n  Người Bạn Đồng Hành đang chạy tại:  http://localhost:${PORT}\n`);
