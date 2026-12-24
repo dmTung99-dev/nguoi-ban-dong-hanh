@@ -199,6 +199,24 @@ test("kết thúc cuộc gọi thì không tự trả lời lại nữa", async 
   assert.equal(sent.length, 1);
 });
 
+test("lọc ồn: chặn tiếng nhỏ, giữ đầu và cuối câu của người nói gần", () => {
+  const run = (noise, dbs) => {
+    const { VoiceCall } = require("../public/voice-call.js");
+    const sent = [];
+    const c = new VoiceCall({ ctx: { state: "running" }, stream: {}, session: {}, post() {}, on: { level() {} }, noise });
+    c.ws = { readyState: 1, send: (s) => sent.push(Buffer.from(JSON.parse(s).audio_base_64, "base64").readInt16LE(0)) };
+    c.sttReady = true;
+    dbs.forEach((db, i) => c._mic({ pcm: new Int16Array([i + 1]).buffer, db }));
+    return sent;
+  };
+  const Q = -60, L = -30;
+  // Khung 1–2 ồn nhỏ bị xoá; khung 3 (ngay trước khi nói) được giữ; sau câu nói giữ thêm một đoạn rồi mới đóng.
+  assert.deepEqual(run("medium", [Q, Q, Q, L, Q, Q, Q, Q, Q, Q, Q, Q, Q]), [0, 0, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0]);
+  assert.deepEqual(run("medium", [-47, -47, -47]), [1, 2]);
+  assert.deepEqual(run("strong", [-47, -47, -47]), [0, 0]);
+  assert.deepEqual(run(undefined, [Q, Q]), [1, 2]);
+});
+
 test("lời dặn có giờ Việt Nam dù máy chủ chạy giờ quốc tế", () => {
   const { vietnamNow, buildSystemPrompt } = require("../prompts.js");
   assert.equal(vietnamNow(new Date("2026-12-24T00:07:00Z")), "7 giờ 5 phút sáng, thứ năm, ngày 24 tháng 12 năm 2026");

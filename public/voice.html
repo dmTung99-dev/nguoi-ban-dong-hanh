@@ -50,7 +50,7 @@
   .chip { min-height: 3.2rem; padding: 0 1.3rem; border-radius: 999px; border: 2px solid var(--line); background: #FFFDF9; color: var(--ink); font-size: 1.1rem; font-weight: 600; }
   .chip small { display: block; font-size: 0.72rem; font-weight: 500; opacity: 0.85; line-height: 1.2; }
   .chip[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
-  #region-chips .chip, #brain-chips .chip { flex: 1 1 0; min-width: max-content; padding: 0.35rem 0.7rem; font-size: 1rem; }
+  #region-chips .chip, #noise-chips .chip, #brain-chips .chip { flex: 1 1 0; min-width: max-content; padding: 0.35rem 0.7rem; font-size: 1rem; }
   .row-gap { margin-top: 1.3rem; }
 
   .lang-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1.4rem; }
@@ -209,6 +209,15 @@
         </div>
 
         <div class="row-gap">
+          <span class="field-label" id="noise-label">Lọc tiếng ồn xung quanh</span>
+          <div class="chips" role="radiogroup" aria-labelledby="noise-label" id="noise-chips">
+            <button class="chip" data-value="medium" aria-pressed="true">Vừa</button>
+            <button class="chip" data-value="strong" aria-pressed="false">Mạnh</button>
+          </div>
+          <p class="hint" style="margin:0.5rem 0 0">Nhà có tivi hoặc nhiều người nói chuyện thì chọn <b>Mạnh</b>, và nói gần điện thoại hơn.</p>
+        </div>
+
+        <div class="row-gap">
           <span class="field-label" id="brain-label">Bộ não</span>
           <div class="chips" role="radiogroup" aria-labelledby="brain-label" id="brain-chips">
             <button class="chip" data-value="fast" aria-pressed="true">Nhanh<small>Claude Haiku 5.5</small></button>
@@ -346,6 +355,7 @@
   }
   const getAddress = chipGroup("address-chips", "address", "bác", ["bác", "ông", "bà", "cô", "chú"]);
   const getRegion = chipGroup("region-chips", "region", "bac", ["bac", "trung", "nam"]);
+  const getNoise = chipGroup("noise-chips", "noise", "medium", ["medium", "strong"]);
   const getBrain = chipGroup("brain-chips", "brain", "fast", ["fast", "smart"]);
 
   // ---------- Mã truy cập ----------
@@ -466,7 +476,7 @@
     try {
       ctx = new (window.AudioContext || window.webkitAudioContext)();
       ctx.resume();
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: getNoise() !== "strong" } });
     } catch (e) {
       abandon();
       if (no !== callNo) return;
@@ -489,7 +499,7 @@
       if (!r.ok || !session.sttUrl) throw new Error(session.message || t().lostText);
       if (session.voiceFallback) $("brain-badge").textContent += lang === "vi" ? " · giọng tạm thay thế" : " · fallback voice";
       conv = new VoiceCall({
-        ctx, stream, session, post,
+        ctx, stream, session, post, noise: getNoise(),
         on: {
           ready() {
             startAt = Date.now();

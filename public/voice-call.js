@@ -25,17 +25,23 @@
   const log = (...a) => console.log(stamp(), ...a);
   const warn = (...a) => console.warn(stamp(), ...a);
 
+  // Lọc ồn: tiếng nhỏ hơn ngưỡng (dB) được thay bằng im lặng trước khi gửi cho STT. Cùng mức với trang có avatar.
+  const GATE_DB = { medium: -52, strong: -42 };
+  const GATE_HOLD = 6; // giữ mở thêm 6 khung (600 ms) để không cắt cụt cuối câu
+
   class VoiceCall {
     // post(path, extraBody, signal) → Response.  on: { ready, mode, message, latency, level, fail }
-    constructor({ ctx, stream, session, post, on }) {
+    // noise: "medium" | "strong" (bỏ trống thì không lọc)
+    constructor({ ctx, stream, session, post, on, noise }) {
       Object.assign(this, { ctx, stream, session, post, on });
+      this.gateDb = GATE_DB[noise] ?? -Infinity; this.gateHold = 0; this.held = null;
       this.history = []; this.mode = "listening"; this.muted = false; this.closed = false;
       this.sources = new Set(); this.nextTime = 0; this.turnId = 0; this.turnAbort = null; this.failures = 0;
       this.said = ""; this.quietAt = 0; this.lastSpeech = 0; this.sttRetries = 0; this.started = false;
       this.heard = ""; // câu vừa chốt
       this.resumeMs = 2500; this.resumeTimer = null;
       // Chỉ dùng cho log: lần cuối có diễn biến, lần cuối STT trả chữ, câu đang nghe dở, số khung 100 ms có tiếng mà STT chưa trả chữ.
-      this.dbg = { at: performance.now(), pending: "", loud: 0, warned: false };
+      this.dbg = { at: performance.now(), pending: "", loud: 0, soft: 0, warned: false };
     }
 
     async start() {
@@ -44,7 +50,8 @@
       this.out = this.ctx.createAnalyser(); this.out.fftSize = 512; this.out.connect(this.ctx.destination);
       this.mic = new AudioWorkletNode(this.ctx, "mic-worklet", { numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit" });
       this.mic.port.onmessage = ({ data }) => this._mic(data);
-      this.ctx.createMediaStreamSource(this.stream).connect(this.mic);
+      const hp = this.ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 120; // bỏ tiếng ù trầm (quạt, xe cộ)
+      this.ctx.createMediaStreamSource(this.stream).connect(hp); hp.connect(this.mic);
       log("Bắt đầu, AudioContext:", this.ctx.state);
       this.ctx.onstatechange = () => log("AudioContext:", this.ctx.state);
       for (const t of this.stream.getTracks()) { t.onmute = () => warn("Micro bị hệ thống tạm ngắt"); t.onunmute = () => log("Micro hoạt động lại"); t.onended = () => warn("Micro đã dừng"); }
@@ -52,9 +59,9 @@
     }
     _touch() { this.dbg.at = performance.now(); this.dbg.warned = false; }
     // Chỉ ghi log khi im lặng bất thường, không thay đổi cuộc gọi.
-    _watch(db) {
+    _watch(db, open) {
       const g = this.dbg;
-      if (this.mode === "listening" && db > -45) g.loud++;
+      if (this.mode === "listening") { if (open && db > -45) g.loud++; else if (!open && db > this.gateDb - 8) g.soft++; }
       const quiet = performance.now() - g.at, last = this.history[this.history.length - 1];
       if (g.warned || !this.started || quiet < 4000) return;
       let why = "";
@@ -64,10 +71,11 @@
         else if (g.pending) why = "STT đã nghe được chữ nhưng chưa chốt câu (không có committed_transcript)";
         else if (last && last.role === "user") why = "đã có câu của người dùng nhưng không có lượt trả lời nào đang chạy";
         else if (g.loud >= 10) why = "micro có tiếng nhưng STT không trả về chữ";
+        else if (g.soft >= 10) why = `có tiếng nhưng nhỏ hơn ngưỡng lọc ồn (${this.gateDb} dB). Nếu là người dùng nói thì cần nói gần hơn hoặc chọn mức Vừa`;
       }
       if (!why) return;
       g.warned = true;
-      warn("⚠ KHÔNG PHẢN HỒI:", why, { mode: this.mode, giayImLang: +(quiet / 1000).toFixed(1), dangNgheDo: g.pending, khungCoTieng: g.loud, micDb: Math.round(db), stt: this.ws && this.ws.readyState, audio: this.ctx.state, luotCuoi: last && last.role });
+      warn("⚠ KHÔNG PHẢN HỒI:", why, { mode: this.mode, giayImLang: +(quiet / 1000).toFixed(1), dangNgheDo: g.pending, khungCoTieng: g.loud, khungBiLoc: g.soft, micDb: Math.round(db), stt: this.ws && this.ws.readyState, audio: this.ctx.state, luotCuoi: last && last.role });
     }
 
     stop() {
@@ -91,8 +99,19 @@
       if (this.closed) return;
       if (this.muted) { new Int16Array(pcm).fill(0); db = -100; } // vẫn gửi im lặng để giữ kết nối
       this.on.level(db);
-      this._watch(db);
-      if (this.mode === "listening" && db > -45) this.lastSpeech = performance.now();
+      const wasOpen = this.gateHold > 0;
+      this.gateHold = db > this.gateDb ? GATE_HOLD : Math.max(0, this.gateHold - 1);
+      const open = this.gateHold > 0;
+      this._watch(db, open);
+      if (this.mode === "listening" && open && db > -45) this.lastSpeech = performance.now();
+      if (this.gateDb > -Infinity) {
+        // Gửi chậm một khung (100 ms): khi cổng vừa mở thì khung ngay trước cũng được gửi, để không mất phụ âm đầu câu.
+        const prev = this.held;
+        this.held = pcm;
+        if (!prev) return;
+        if (!open && !wasOpen) new Int16Array(prev).fill(0);
+        pcm = prev;
+      }
       if (this.ws && this.ws.readyState === 1 && this.sttReady)
         this.ws.send(JSON.stringify({ message_type: "input_audio_chunk", audio_base_64: b64(pcm), commit: false, sample_rate: 16000 }));
     }
@@ -135,7 +154,7 @@
       // STT gửi lại chữ của chính câu vừa chốt: không phải người dùng nói tiếp.
       if (this.mode === "thinking" && (words(this.heard).join(" ") + " ").startsWith(words(text).join(" ") + " ")) return log(`Bỏ qua chữ lặp lại của câu vừa chốt: "${text}"`);
       if (text !== this.dbg.pending) { log(`Nghe dở (${this.mode}): "${text}"`); this._touch(); }
-      this.dbg.pending = text; this.dbg.loud = 0;
+      this.dbg.pending = text; this.dbg.loud = this.dbg.soft = 0;
       if (this.mode === "speaking") {
         if (words(text).length >= 2 && !isFiller(text) && !isEcho(text, this.said)) this._cut("người dùng ngắt lời AI"); // ngắt lời AI
       } else if (this.mode === "thinking") this._cut("có thêm chữ khi AI đang nghĩ, chờ STT chốt câu"); // người dùng nói tiếp: chờ nói xong rồi trả lời gộp
@@ -158,7 +177,7 @@
       const echo = speaking ? isEcho(text, this.said) : performance.now() - this.quietAt < 1500 && isEcho(text, this.said, 4);
       const last = this.history[this.history.length - 1];
       log(`Chốt câu (${this.mode}): "${text}"`);
-      this.dbg.pending = ""; this.dbg.loud = 0; this._touch();
+      this.dbg.pending = ""; this.dbg.loud = this.dbg.soft = 0; this._touch();
       if (!words(text).length || echo || (speaking && isFiller(text))) {
         log("→ Bỏ qua câu này:", !words(text).length ? "không có chữ" : echo ? `coi là tiếng vọng từ loa, AI vừa nói: "${this.said.trim()}"` : "coi là tiếng đệm khi AI đang nói");
         // Tiếng ồn đã làm dừng câu trả lời đang chuẩn bị: trả lời lại.
