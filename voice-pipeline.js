@@ -174,11 +174,19 @@ function openClaude({ model, system, messages, signal }) {
 }
 
 // Lịch sử từ trình duyệt → messages của Claude. Tin đầu tiên phải là của người dùng, mà AI lại là bên chào trước.
-function toClaudeMessages(history) {
+// Tin của AI có `cut` (câu đang nói thì bị ngắt): ghi chú vào đầu lời người dùng ngay sau đó, để AI không bắt chước mà đọc ghi chú thành tiếng.
+function toClaudeMessages(history, lang) {
+  let cut = "";
+  const note = (m, text) => {
+    const before = cut;
+    cut = m.role !== "user" && typeof m.cut === "string" ? m.cut.replace(/["()\s]+/g, " ").trim().slice(0, 300) : "";
+    if (m.role !== "user" || !before) return text;
+    return (lang === "en" ? `(Interrupted you while you were saying: "${before}". They may not have heard all of it.) ` : `(Vừa ngắt lời khi bạn đang nói câu: "${before}". Có thể chưa nghe hết câu đó.) `) + text;
+  };
   const list = (Array.isArray(history) ? history : [])
     .filter((m) => m && typeof m.text === "string" && m.text.trim())
     .slice(-MAX_HISTORY)
-    .map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: m.text.trim().slice(0, MAX_TURN_CHARS) }));
+    .map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: note(m, m.text.trim().slice(0, MAX_TURN_CHARS)) }));
   if (list.length && list[0].role === "assistant") list.unshift({ role: "user", content: "(Bắt đầu cuộc trò chuyện)" });
   return list;
 }
@@ -272,7 +280,7 @@ async function runTurn({ lang, region, brain, personaName, userName, address, hi
   const voice = Promise.resolve(voiceOf(lang, region));
   voice.catch(() => {});
   try {
-    const messages = toClaudeMessages(history);
+    const messages = toClaudeMessages(history, lang);
     log(messages.length ? `Bắt đầu: ${LLMS[brain] || LLMS.fast}, ${messages.length} tin, câu cuối (${messages.at(-1).role}) ${messages.at(-1).content.length} ký tự` : "Bắt đầu: lời chào");
     if (logging.text && messages.length) log(`NGƯỜI DÙNG: "${messages.at(-1).content}"`);
     if (!messages.length) {

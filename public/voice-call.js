@@ -15,6 +15,28 @@
   const FILLERS = new Set(["dạ", "ừ", "ừm", "ờ", "à", "ạ", "vâng", "uh", "um", "mm", "hmm", "yeah", "yes", "ok", "okay"]);
   const isFiller = (s) => { const w = words(s); return w.length <= 2 && w.every((x) => FILLERS.has(x)); };
 
+  // Lời hưởng ứng trong lúc nghe ("Dạ vâng ạ", "Ừ đúng rồi cháu"): người nghe đang theo dõi, không phải muốn ngắt lời.
+  // partial = true: câu đang nghe dở, chấp nhận cả khi cụm cuối mới nói được một nửa ("ừ đúng…").
+  const NODS = [...FILLERS, "đúng rồi", "đúng vậy", "đúng thế", "phải rồi", "phải đấy", "thế à", "thế hả", "thế ạ", "vậy à", "vậy hả", "vậy ạ", "hay quá", "hay nhỉ", "nhỉ", "i see", "that's right", "right", "uh huh", "mm hmm", "oh"].map(words);
+  const VOCATIVES = new Set(["cháu", "con", "em"]);
+  function isNod(text, partial = false) {
+    const w = words(text);
+    if (!w.length || w.length > 7) return false;
+    for (let i = 0; i < w.length;) {
+      const hit = NODS.filter((p) => p.every((x, k) => w[i + k] === x)).sort((a, b) => b.length - a.length)[0];
+      if (hit) i += hit.length;
+      else if (i && VOCATIVES.has(w[i]) && (i === w.length - 1 || (i === w.length - 2 && w[i + 1] === "ạ"))) return true; // "ừ đúng rồi cháu ạ"
+      else return partial && NODS.some((p) => p.length > w.length - i && w.slice(i).every((x, k) => p[k] === x));
+    }
+    return true;
+  }
+
+  // Một chữ là đủ để AI dừng ngay. Bỏ qua nếu chính AI vừa nói chữ đó (có thể là tiếng vọng), trừ lời kêu cứu.
+  const STOPS = new Set(["thôi", "khoan", "dừng", "ngừng", "đợi", "stop", "wait"]), CRIES = new Set(["cứu", "help"]);
+  const isStop = (text, spoken) => { const w = words(text); return w.length === 1 && (CRIES.has(w[0]) || (STOPS.has(w[0]) && !words(spoken).includes(w[0]))); };
+  const MAX_RESUMES = 2; // mỗi lượt chỉ dừng nhầm tối đa 2 lần; sau đó phải có câu chốt hẳn hoặc lệnh dừng mới ngắt
+  const HEARD_ALL = 0.4; // còn dưới 0,4 giây thì coi như đã nghe hết câu
+
   const b64 = (buf) => { const a = new Uint8Array(buf); let s = ""; for (let i = 0; i < a.length; i += 8192) s += String.fromCharCode(...a.subarray(i, i + 8192)); return btoa(s); };
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer;
 
@@ -40,6 +62,7 @@
       this.history = []; this.mode = "listening"; this.muted = false; this.closed = false;
       this.sources = new Set(); this.nextTime = 0; this.turnId = 0; this.turnAbort = null; this.failures = 0;
       this.said = ""; this.quietAt = 0;
+      this.turn = null; this.paused = false; this.nod = ""; // lượt đang phát; đang tạm dừng vì nghi có người ngắt lời; lời đáp ngắn cho câu hỏi AI đang nói dở
       // Đo độ trễ: khung cuối có tiếng, lúc STT trả chữ mới gần nhất, lúc người dùng nói xong câu vừa chốt (0 = chưa biết).
       this.lastSpeech = 0; this.textAt = 0; this.speechEnd = 0; this.commitAt = 0; // commitAt: lúc STT chốt câu
       this.sends = 0; // số lần gửi máy chủ cho câu hiện tại, lớn hơn 1 là đã bị hủy rồi gửi lại
@@ -172,7 +195,8 @@
       if (text !== this.dbg.pending) { this.textAt = performance.now(); log(`Nghe dở (${this.mode}): "${text}"`); this._touch(); }
       this.dbg.pending = text; this.dbg.loud = this.dbg.soft = 0;
       if (this.mode === "speaking") {
-        if (words(text).length >= 2 && !isFiller(text) && !isEcho(text, this.said)) this._cut("người dùng ngắt lời AI"); // ngắt lời AI
+        const real = words(text).length >= 2 && !isNod(text, true) && !isEcho(text, this.said) && !(this.turn && this.turn.resumes >= MAX_RESUMES);
+        if (real || isStop(text, this.said)) this._pause(text); // ngắt lời AI
       } else if (this.mode === "thinking") this._cut("có thêm chữ khi AI đang nghĩ, chờ STT chốt câu"); // người dùng nói tiếp: chờ nói xong rồi trả lời gộp
       if (this.mode === "listening" && this.on.caption && !isFiller(text)) this.on.caption(text); // chữ đang nghe, hiện ngay; tiếng đệm lẻ thì chờ chốt câu
       this._resumeLater();
@@ -180,6 +204,7 @@
     // Câu trả lời đã bị hủy để chờ người dùng nói tiếp. Nếu STT không chốt thêm câu nào thì trả lời lại, để không im lặng mãi.
     _resumeLater() {
       clearTimeout(this.resumeTimer);
+      if (this.paused) return void (this.resumeTimer = setTimeout(() => this._resume(`không có câu nào được chốt sau ${this.resumeMs} ms`), this.resumeMs));
       const last = this.history[this.history.length - 1];
       if (this.mode !== "listening" || (last && last.role !== "user")) return;
       this.resumeTimer = setTimeout(() => {
@@ -190,7 +215,7 @@
     }
     _committed(text) {
       text = text.trim();
-      const speaking = this.mode === "speaking", busy = speaking || this.mode === "thinking";
+      const speaking = this.mode === "speaking" || this.paused, busy = speaking || this.mode === "thinking";
       const echo = speaking ? isEcho(text, this.said) : performance.now() - this.quietAt < 1500 && isEcho(text, this.said, 4);
       const last = this.history[this.history.length - 1];
       log(`Chốt câu (${this.mode}): "${text}"`);
@@ -198,14 +223,23 @@
       const sameText = words(text).join(" ") === words(this.dbg.pending).join(" ");
       const speechEnd = sameText && this.textAt ? Math.min(this.lastSpeech, this.textAt) : this.lastSpeech;
       this.dbg.pending = ""; this.dbg.loud = this.dbg.soft = 0; this._touch();
-      if (!words(text).length || echo || (busy && isFiller(text))) {
+      const nod = speaking && isNod(text);
+      if (!words(text).length || echo || nod || (busy && isFiller(text))) {
+        // Đáp ngắn trong lúc AI đang hỏi ("Dạ đúng rồi"): để AI hỏi xong rồi mới nhận làm câu trả lời.
+        if (nod && !echo && this.turn && this.turn.now && /\?["”’)]*$/.test(this.turn.now.text)) this.nod = text;
         log("→ Bỏ qua câu này:", !words(text).length ? "không có chữ" : echo ? `coi là tiếng vọng từ loa, AI vừa nói: "${this.said.trim()}"` : "coi là tiếng đệm khi AI đang nghĩ hoặc đang nói");
         if (this.mode === "listening" && this.on.caption) this.on.caption("");
+        if (this.paused) return this._resume("tiếng vừa nghe không phải lời ngắt");
         // Tiếng ồn đã làm dừng câu trả lời đang chuẩn bị: trả lời lại.
         if (this.mode === "listening" && (!last || last.role === "user")) this._turn();
         return;
       }
+      this._heard(text, speechEnd);
+    }
+    // Nhận một câu của người dùng và trả lời.
+    _heard(text, speechEnd) {
       this._cut();
+      const last = this.history[this.history.length - 1];
       this.heard = text; this.speechEnd = speechEnd; this.commitAt = performance.now(); this.sends = 0;
       if (last && last.role === "user") last.text += " " + text;
       else this.history.push({ role: "user", text });
@@ -215,21 +249,70 @@
 
     // ---------- Trả lời ----------
     _mode(m) { if (this.mode !== m) { if (this.mode === "speaking") this.quietAt = performance.now(); log(`Trạng thái: ${this.mode} → ${m}`); this._touch(); this.mode = m; this.on.mode(m); } }
+    _stopSound() {
+      for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} }
+      this.sources.clear(); this.nextTime = 0;
+    }
+    // Câu đang phát mà người dùng chưa nghe hết, null nếu không có.
+    _unheard() {
+      const t = this.turn, first = t && t.chunks.find((c) => !c.done);
+      if (!first) return null;
+      const s = first.sentence, left = Math.max(...t.chunks.filter((c) => c.sentence === s).map((c) => c.end || Infinity)) - this.ctx.currentTime;
+      const whole = t.done || t.chunks[t.chunks.length - 1].sentence !== s; // đã nhận đủ âm thanh của câu này
+      return this.paused || !whole || left >= HEARD_ALL ? s : null;
+    }
+    // Nghi có người ngắt lời: tắt tiếng ngay nhưng giữ lại phần chưa nói. Có câu chốt thì bỏ hẳn, không thì nói tiếp (_resume).
+    _pause(text) {
+      const t = this.turn;
+      if (!t) return this._cut("người dùng ngắt lời AI");
+      log(`Tạm dừng lượt #${this.turnId}: có thể người dùng ngắt lời ("${text}")`);
+      const cur = this._unheard(), first = t.chunks.find((c) => !c.done);
+      this._stopSound();
+      for (const c of t.chunks) {
+        if (c.sentence === cur) { if (c.done) { c.done = false; t.left++; } } // nói lại từ đầu câu cho dễ hiểu
+        else if (!cur && first && c.sentence === first.sentence && !c.done) { c.done = true; t.left--; }
+        if (!c.done) { clearTimeout(c.sentence.timer); c.sentence.begun = false; c.end = 0; }
+      }
+      this.paused = true;
+      this._mode("listening");
+    }
+    _resume(why) {
+      if (this.closed || !this.paused) return;
+      const t = this.turn;
+      clearTimeout(this.resumeTimer);
+      this.paused = false; t.resumes++; this.dbg.pending = "";
+      log(`Nói tiếp lượt #${this.turnId}: ${why}`);
+      if (this.on.caption) this.on.caption("");
+      this._mode("speaking");
+      for (const c of t.chunks) if (!c.done) this._schedule(c, t);
+      t.settle();
+    }
     _cut(why) {
       if (why) log(`Dừng lượt #${this.turnId}:`, why);
+      // Ghi lại câu người dùng chưa nghe hết, để Claude biết (xem toClaudeMessages ở máy chủ).
+      if (this.turn && this.turn.message && (this.paused || this.mode === "speaking")) {
+        const s = this._unheard();
+        if (s && s.shown) this.turn.message.cut = s.text;
+      }
+      this.turn = null; this.paused = false; this.nod = "";
       clearTimeout(this.resumeTimer);
       this.turnId++;
       if (this.turnAbort) { this.turnAbort.abort(); this.turnAbort = null; }
-      for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} }
-      this.sources.clear(); this.nextTime = 0;
+      this._stopSound();
       if (!this.closed) this._mode("listening");
     }
     async _turn(retry = false) {
       this._cut();
       const id = this.turnId, abort = (this.turnAbort = new AbortController());
       const live = () => id === this.turnId && !this.closed;
-      const turn = { left: 0, done: false, played: 0, message: null, sentAt: performance.now(), timing: null };
-      const settle = () => { if (live() && turn.done && !turn.left) this._mode("listening"); };
+      const turn = { left: 0, done: false, played: 0, message: null, sentAt: performance.now(), timing: null, chunks: [], now: null, resumes: 0, live };
+      const settle = (turn.settle = () => {
+        if (!live() || !turn.done || turn.left || this.paused) return;
+        const nod = this.nod;
+        this._mode("listening");
+        if (nod) { log(`Nhận lời đáp lúc AI đang hỏi: "${nod}"`); this._heard(nod, 0); }
+      });
+      this.turn = turn;
       this.said = ""; this.sends++;
       this._mode("thinking");
       let error = "";
@@ -253,8 +336,8 @@
               log(`Lượt #${id}: có âm thanh sau ${ms()}: "${d.text}"`);
               turn.timing = turn.timing || d.timing;
               sentence = { text: d.text, rate: d.rate, begun: false };
-              this._play(d.audio, sentence, turn, live, settle);
-            } else if (d.type === "audio") this._play(d.audio, sentence, turn, live, settle);
+              this._play(d.audio, sentence, turn);
+            } else if (d.type === "audio") this._play(d.audio, sentence, turn);
             else if (d.type === "error") throw new Error(d.message);
             else if (d.type === "done") finished = true;
           }
@@ -287,28 +370,36 @@
       log(`Độ trễ ${r(total)} ms = ElevenLabs nghe ${r(stt)} + chờ gửi lại ${r(resend)} + Claude ${r(claude)} + ElevenLabs đọc ${r(tts)} + mạng và đệm ${r(d.other)}`);
       this.on.latency(d);
     }
-    // Phát một mẩu âm thanh nối ngay sau mẩu trước. Mẩu đầu tiên chờ thêm 0,1 giây để mạng chập chờn không làm ngắt tiếng.
-    _play(audio, sentence, turn, live, settle) {
+    _play(audio, sentence, turn) {
       const bytes = unb64(audio), pcm = new Int16Array(bytes, 0, bytes.byteLength >> 1);
       if (!pcm.length) return;
       const buffer = this.ctx.createBuffer(1, pcm.length, sentence.rate), out = buffer.getChannelData(0);
       for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 32768;
-      const src = this.ctx.createBufferSource();
+      if (!sentence.queued) { sentence.queued = true; this.said += " " + sentence.text; }
+      const chunk = { buffer, sentence, done: false, end: 0 };
+      turn.chunks.push(chunk); turn.left++;
+      if (!this.paused) this._schedule(chunk, turn); // đang tạm dừng thì giữ lại, _resume sẽ phát
+    }
+    // Phát một mẩu âm thanh nối ngay sau mẩu trước. Mẩu đầu tiên chờ thêm 0,1 giây để mạng chập chờn không làm ngắt tiếng.
+    _schedule(chunk, turn) {
+      const { buffer, sentence } = chunk, src = this.ctx.createBufferSource();
       src.buffer = buffer; src.connect(this.out);
       const now = this.ctx.currentTime, next = this.nextTime + (sentence.begun || !this.nextTime ? 0 : 0.08); // nghỉ một chút giữa hai câu
       if (sentence.begun && next < now) log(`Mạng chậm, tiếng bị ngắt ${Math.round((now - next) * 1000)} ms`);
       const at = next > now ? next : now + 0.1;
-      this.nextTime = at + buffer.duration;
-      this.sources.add(src); turn.left++;
-      src.onended = () => { this.sources.delete(src); turn.left--; settle(); };
+      this.nextTime = chunk.end = at + buffer.duration;
+      this.sources.add(src);
+      src.onended = () => { this.sources.delete(src); chunk.done = true; turn.left--; turn.settle(); };
       src.start(at);
       if (sentence.begun) return;
       sentence.begun = true;
       const { text } = sentence;
-      this.said += " " + text;
       // Chỉ ghi vào lịch sử những câu đã thật sự phát ra, để Claude biết đúng người dùng đã nghe tới đâu.
-      setTimeout(() => {
-        if (!live()) return;
+      sentence.timer = setTimeout(() => {
+        if (!turn.live() || this.paused) return;
+        turn.now = sentence;
+        if (sentence.shown) return; // nói lại sau khi dừng nhầm: đã ghi rồi
+        sentence.shown = true;
         if (!turn.played++) {
           if (this.history.length) this._latency(turn);
           turn.message = { role: "assistant", text };
@@ -320,7 +411,7 @@
     }
   }
 
-  const api = { VoiceCall, isEcho, isFiller };
+  const api = { VoiceCall, isEcho, isFiller, isNod, isStop };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.VoiceCallLib = api;
 })(typeof window !== "undefined" ? window : globalThis);
