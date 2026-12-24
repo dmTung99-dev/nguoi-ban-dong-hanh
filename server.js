@@ -396,6 +396,14 @@ async function handleVoiceSession(req, res) {
   }
 }
 
+// Trang /voice gọi khi vừa mở hoặc khi đổi miền, để giọng sẵn sàng trước lúc bấm nút trò chuyện.
+async function handleVoiceWarm(req, res) {
+  const v = await voiceRequest(req, res);
+  if (!v) return;
+  await voice.warmVoice(v.lang, v.region);
+  sendJson(res, 200, { ok: true });
+}
+
 // Một lượt nói: trả về từng dòng JSON (NDJSON), mỗi dòng là một câu kèm âm thanh.
 async function handleVoiceTurn(req, res) {
   const v = await voiceRequest(req, res);
@@ -460,6 +468,7 @@ async function handleRequest(req, res, { serveFiles = true } = {}) {
   try {
     if (pathname === "/api/session-token" && req.method === "POST") return await handleSessionToken(req, res);
     if (pathname === "/api/voice-session" && req.method === "POST") return await handleVoiceSession(req, res);
+    if (pathname === "/api/voice-warm" && req.method === "POST") return await handleVoiceWarm(req, res);
     if (pathname === "/api/voice-turn" && req.method === "POST") return await handleVoiceTurn(req, res);
     if (pathname === "/api/voice-diag" && req.method === "GET") {
       if (!accessOk(req) && url.searchParams.get("code") !== process.env.ACCESS_CODE) return sendJson(res, 403, { error: "bad_code" });

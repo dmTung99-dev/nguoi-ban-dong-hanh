@@ -86,6 +86,27 @@ async function speak(voiceId, text, { lang, previousText, signal } = {}) {
   return Buffer.from(await r.arrayBuffer());
 }
 
+// Lần đầu dùng một giọng, ElevenLabs có thể mất hơn 10 giây; các lần sau dưới 1 giây.
+// Đọc thử một tiếng thật ngắn trước khi người dùng bắt đầu gọi. Mỗi giọng tối đa 5 phút một lần.
+const warmed = new Map();
+function warmVoice(lang, region) {
+  const key = lang === "en" ? "en" : region, hit = warmed.get(key);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.job;
+  const t = Date.now();
+  const job = (async () => {
+    try {
+      const { voiceId } = await resolveVoice(lang, region);
+      await speak(voiceId, lang === "en" ? "Hi." : "Dạ.", { lang });
+      console.log(`[Voice] Làm nóng giọng ${key}: ${Date.now() - t}ms`);
+    } catch (e) {
+      warmed.delete(key);
+      console.warn(`[Voice] Không làm nóng được giọng ${key}:`, e.message);
+    }
+  })();
+  warmed.set(key, { at: t, job });
+  return job;
+}
+
 // Địa chỉ WebSocket STT kèm mã dùng một lần (không lộ API key).
 async function sttUrl(lang) {
   const { token } = await (await eleven("/v1/single-use-token/realtime_scribe", { method: "POST" })).json();
@@ -304,4 +325,4 @@ function probeStt(url) {
   });
 }
 
-module.exports = { elevenKey, claudeKey, sttUrl, resolveVoice, logging, runTurn, diagnose, friendlyError, sentenceSplitter, toClaudeMessages, LLMS, MAX_SECONDS };
+module.exports = { elevenKey, claudeKey, sttUrl, resolveVoice, warmVoice, logging, runTurn, diagnose, friendlyError, sentenceSplitter, toClaudeMessages, LLMS, MAX_SECONDS };

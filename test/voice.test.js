@@ -70,8 +70,18 @@ test("mở phiên: trả về địa chỉ STT, không lộ API key", async () =
   assert.equal(u.searchParams.get("token"), "tok");
 });
 
+test("làm nóng giọng: chỉ đọc thử một lần cho mỗi giọng, lỗi thì lần sau thử lại", async () => {
+  state.ttsFail = { message: "lỗi tạm thời" };
+  assert.equal((await post("/api/voice-warm", { region: "nam" })).status, 200);
+  assert.equal(state.tts.length, 0);
+  state.ttsFail = null;
+  await post("/api/voice-warm", { region: "nam" });
+  await post("/api/voice-warm", { region: "nam" });
+  assert.deepEqual(state.tts, ["Dạ."]);
+});
+
 test("sai mã truy cập bị chặn, không gọi Claude", async () => {
-  for (const p of ["/api/voice-session", "/api/voice-turn"]) assert.equal((await post(p, { history: hello }, {})).status, 403);
+  for (const p of ["/api/voice-session", "/api/voice-warm", "/api/voice-turn"]) assert.equal((await post(p, { history: hello }, {})).status, 403);
   assert.equal((await fetch(base + "/api/voice-diag")).status, 403);
   assert.equal(state.claude.length, 0);
 });

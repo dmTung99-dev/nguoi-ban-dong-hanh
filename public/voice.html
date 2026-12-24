@@ -344,17 +344,17 @@
   const nameInput = $("user-name");
   nameInput.value = store.get("userName", "");
   nameInput.addEventListener("input", () => store.set("userName", nameInput.value.trim()));
-  function chipGroup(id, key, def, allowed) {
+  function chipGroup(id, key, def, allowed, onChange) {
     let value = store.get(key, def);
     if (!allowed.includes(value)) value = def;
     const chips = [...document.querySelectorAll(`#${id} .chip`)];
     const apply = () => chips.forEach((c) => c.setAttribute("aria-pressed", String(c.dataset.value === value)));
-    chips.forEach((c) => c.addEventListener("click", () => { value = c.dataset.value; store.set(key, value); apply(); }));
+    chips.forEach((c) => c.addEventListener("click", () => { value = c.dataset.value; store.set(key, value); apply(); if (onChange) onChange(); }));
     apply();
     return () => value;
   }
   const getAddress = chipGroup("address-chips", "address", "bác", ["bác", "ông", "bà", "cô", "chú"]);
-  const getRegion = chipGroup("region-chips", "region", "bac", ["bac", "trung", "nam"]);
+  const getRegion = chipGroup("region-chips", "region", "bac", ["bac", "trung", "nam"], () => warmVoice());
   const getNoise = chipGroup("noise-chips", "noise", "medium", ["medium", "strong"]);
   const getBrain = chipGroup("brain-chips", "brain", "fast", ["fast", "smart"]);
 
@@ -364,6 +364,15 @@
   const accessCode = urlCode || store.get("accessCode", "");
   const authHeaders = accessCode ? { "X-Access-Code": accessCode } : {};
   if (accessCode) $("link-avatar").href = "/?code=" + encodeURIComponent(accessCode);
+
+  // Làm nóng giọng trước, vì lần đầu dùng một giọng ElevenLabs có thể mất hơn 10 giây.
+  function warmVoice() {
+    fetch("/api/voice-warm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({ lang: "vi", region: getRegion() }),
+    }).catch(() => {});
+  }
 
   let personaName = "Lan";
   function notice(title, text) {
@@ -385,7 +394,7 @@
       } else if (cfg.hasVoiceKey === false || cfg.hasClaudeKey === false) {
         $("start-vi").disabled = $("start-en").disabled = true;
         notice("Bản chỉ có giọng chưa sẵn sàng.", ` Người quản lý cần thêm ${[cfg.hasVoiceKey === false && "ELEVENLABS_API_KEY", cfg.hasClaudeKey === false && "ANTHROPIC_API_KEY"].filter(Boolean).join(" và ")} vào file .env (hoặc biến môi trường trên Netlify) rồi chạy lại.`);
-      }
+      } else warmVoice();
     } catch { /* vẫn cho thử */ }
   })();
 
