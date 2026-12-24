@@ -1,0 +1,148 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const http = require("node:http");
+
+// Claude và ElevenLabs giả lập, đặt trước khi nạp server.
+const state = { reply: ["Dạ, cháu nghe ", "đây ạ. Hôm nay bác ", "ăn cơm chưa ạ?"], ttsFail: null, tts: [], claude: [], slow: false, claudeClosed: 0 };
+const fake = http.createServer((req, res) => {
+  let b = "";
+  req.on("data", (c) => (b += c)).on("end", () => {
+    const json = (s, d) => { res.writeHead(s, { "Content-Type": "application/json" }); res.end(JSON.stringify(d)); };
+    if (req.url.startsWith("/v1/voices")) return json(200, { voices: [{ voice_id: "hmFd9o2cAm591QXCRbgD", name: "Hiền Anh" }] });
+    if (req.url.startsWith("/v1/single-use-token")) return json(200, { token: "tok" });
+    if (req.url.startsWith("/v1/text-to-speech")) {
+      if (state.ttsFail) return json(401, { detail: state.ttsFail });
+      const { text } = JSON.parse(b);
+      state.tts.push(text);
+      // Câu đầu trả về chậm hơn để kiểm tra thứ tự.
+      return setTimeout(() => { res.writeHead(200); res.end("mp3:" + text); }, state.tts.length === 1 ? 120 : 5);
+    }
+    if (req.url.startsWith("/v1/messages")) {
+      state.claude.push({ url: req.url, beta: req.headers["anthropic-beta"], body: JSON.parse(b) });
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      const ev = (d) => res.write(`event: ${d.type}\ndata: ${JSON.stringify(d)}\n\n`);
+      ev({ type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "x", content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } });
+      ev({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+      state.reply.forEach((text) => ev({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } }));
+      if (state.slow) return void res.on("close", () => state.claudeClosed++);
+      ev({ type: "content_block_stop", index: 0 });
+      ev({ type: "message_delta", delta: { stop_reason: state.reply.length ? "end_turn" : "refusal", stop_sequence: null }, usage: { output_tokens: 5 } });
+      ev({ type: "message_stop" });
+      return res.end();
+    }
+    json(404, {});
+  });
+});
+
+let base, server, handleRequest, V;
+test.before(async () => {
+  await new Promise((r) => fake.listen(0, r));
+  const url = `http://localhost:${fake.address().port}`;
+  Object.assign(process.env, { ELEVEN_API_URL: url, ANTHROPIC_BASE_URL: url, ELEVENLABS_API_KEY: "SECRET-EL", ANTHROPIC_API_KEY: "SECRET-AN", ACCESS_CODE: "abc" });
+  ({ handleRequest } = require("../server.js"));
+  V = require("../voice-pipeline.js");
+  server = http.createServer((q, s) => handleRequest(q, s));
+  await new Promise((r) => server.listen(0, r));
+  base = `http://localhost:${server.address().port}`;
+});
+test.after(() => { for (const s of [server, fake]) { s.closeAllConnections(); s.close(); } });
+test.beforeEach(() => { state.tts = []; state.claude = []; state.ttsFail = null; state.slow = false; state.reply = ["Dạ, cháu nghe ", "đây ạ. Hôm nay bác ", "ăn cơm chưa ạ?"]; });
+
+const post = (path, body, headers = { "X-Access-Code": "abc" }, signal) => fetch(base + path, { method: "POST", headers, body: JSON.stringify(body), signal });
+const lines = async (r) => (await r.text()).trim().split("\n").map((l) => JSON.parse(l));
+const said = (l) => l.filter((x) => x.type === "sentence").map((x) => x.text);
+const hello = [{ role: "assistant", text: "Dạ, cháu chào bác." }, { role: "user", text: "Chào cháu" }];
+
+test("cắt câu: gộp câu quá ngắn, giữ số thập phân, trả phần còn lại khi kết thúc", () => {
+  const s = V.sentenceSplitter();
+  assert.deepEqual(s.push("Dạ. Cháu rất vui ạ. Giá 3.5 "), ["Dạ. Cháu rất vui ạ."]);
+  assert.deepEqual(s.push("nghìn đồng"), []);
+  assert.deepEqual(s.flush(), ["Giá 3.5 nghìn đồng"]);
+});
+
+test("mở phiên: trả về địa chỉ STT, không lộ API key", async () => {
+  const r = await post("/api/voice-session", { lang: "vi", region: "bac" });
+  const t = await r.text();
+  assert.equal(r.status, 200);
+  assert.ok(!t.includes("SECRET"));
+  const u = new URL(JSON.parse(t).sttUrl);
+  assert.equal(u.searchParams.get("commit_strategy"), "turn_prediction");
+  assert.equal(u.searchParams.get("token"), "tok");
+});
+
+test("sai mã truy cập bị chặn, không gọi Claude", async () => {
+  for (const p of ["/api/voice-session", "/api/voice-turn"]) assert.equal((await post(p, { history: hello }, {})).status, 403);
+  assert.equal((await fetch(base + "/api/voice-diag")).status, 403);
+  assert.equal(state.claude.length, 0);
+});
+
+test("lượt đầu là lời chào có sẵn, không gọi Claude", async () => {
+  const l = await lines(await post("/api/voice-turn", { lang: "vi", address: "bà", name: "Lan", history: [] }));
+  assert.match(said(l)[0], /chào bà Lan/);
+  assert.equal(l.at(-1).type, "done");
+  assert.equal(state.claude.length, 0);
+});
+
+test("trả lời theo đúng thứ tự câu dù TTS câu đầu chậm hơn", async () => {
+  const l = await lines(await post("/api/voice-turn", { lang: "vi", history: hello }));
+  assert.deepEqual(said(l), ["Dạ, cháu nghe đây ạ.", "Hôm nay bác ăn cơm chưa ạ?"]);
+  assert.equal(Buffer.from(l[0].audio, "base64").toString(), "mp3:Dạ, cháu nghe đây ạ.");
+  const { body } = state.claude[0];
+  assert.equal(body.model, "claude-haiku-5-5");
+  assert.equal(body.messages[0].role, "user");
+  assert.equal(body.messages.at(-1).content, "Chào cháu");
+  assert.equal(body.fallbacks, undefined);
+});
+
+test("Sonnet bật chuyển mô hình dự phòng khi bị từ chối", async () => {
+  await lines(await post("/api/voice-turn", { brain: "smart", history: hello }));
+  assert.equal(state.claude[0].body.model, "claude-sonnet-5-5");
+  assert.equal(state.claude[0].body.fallbacks, "default");
+  assert.match(state.claude[0].beta, /server-side-fallback/);
+});
+
+test("Claude không trả lời gì thì vẫn nói một câu lịch sự", async () => {
+  state.reply = [];
+  assert.match(said(await lines(await post("/api/voice-turn", { history: hello })))[0], /nói sang chuyện khác/);
+});
+
+test("tài khoản ElevenLabs bị khoá: báo đúng lý do", async () => {
+  state.ttsFail = { status: "detected_unusual_activity", message: "Unusual activity detected" };
+  const l = await lines(await post("/api/voice-turn", { history: hello }));
+  assert.equal(l.length, 1);
+  assert.match(l[0].message, /khoá gói miễn phí/);
+});
+
+test("người dùng ngắt lời thì dừng gọi Claude", async () => {
+  state.slow = true;
+  const before = state.claudeClosed, c = new AbortController();
+  const r = await post("/api/voice-turn", { history: hello }, undefined, c.signal);
+  await r.body.getReader().read();
+  c.abort();
+  for (let i = 0; i < 40 && state.claudeClosed === before; i++) await new Promise((x) => setTimeout(x, 25));
+  assert.equal(state.claudeClosed, before + 1);
+});
+
+test("dữ liệu lịch sử hỏng không làm sập máy chủ", async () => {
+  for (const history of ["x", [null, 5, { role: "system", text: 3 }], { a: 1 }]) assert.equal((await lines(await post("/api/voice-turn", { history }))).at(-1).type, "done");
+  assert.equal((await post("/api/voice-turn", null)).status, 200);
+});
+
+test("Netlify: gửi dần từng câu và giữ query string", async () => {
+  const { default: fn } = await import("../netlify/functions/api.mjs");
+  const r = await fn(new Request("http://x/.netlify/functions/api/voice-turn", { method: "POST", headers: { "x-access-code": "abc" }, body: JSON.stringify({ history: hello }) }));
+  const l = await lines(r);
+  assert.equal(l.length, 3);
+  const c = await (await fn(new Request("http://x/api/config", { headers: { "x-access-code": "abc" } }))).json();
+  assert.equal(c.hasClaudeKey, true);
+});
+
+test("nhận ra tiếng vọng từ loa, không nhầm với lời người dùng", () => {
+  const { isEcho, isFiller } = require("../public/voice-call.js");
+  const ai = "Dạ, hôm nay bác ăn cơm chưa ạ?";
+  assert.ok(isEcho("hôm nay bác ăn cơm", ai));
+  assert.ok(!isEcho("bác ăn rồi cháu ạ", ai));
+  assert.ok(!isEcho("bác ăn cơm", ai, 4));
+  assert.ok(isFiller("Dạ vâng."));
+  assert.ok(!isFiller("Thôi"));
+});

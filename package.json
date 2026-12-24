@@ -6,10 +6,14 @@
   "private": true,
   "scripts": {
     "start": "node server.js",
+    "test": "node --test",
     "voices": "node list-voices.js",
     "avatars": "node list-avatars.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0"
   }
 }

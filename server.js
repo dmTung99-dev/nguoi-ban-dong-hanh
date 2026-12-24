@@ -5,7 +5,6 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const { buildSystemPrompt } = require("./prompts");
-const voiceAgent = require("./voice-agent");
 
 // ---------- Đọc file .env (không cần thư viện dotenv) ----------
 function loadEnv(file) {
@@ -24,6 +23,8 @@ function loadEnv(file) {
   }
 }
 loadEnv(path.join(__dirname, ".env"));
+// Phải nạp sau loadEnv vì file này đọc biến môi trường ngay khi được nạp.
+const voice = require("./voice-pipeline");
 
 const PORT = Number(process.env.PORT || 3000);
 const ANAM_API_URL = process.env.ANAM_API_URL || "https://api.anam.ai";
@@ -342,41 +343,68 @@ async function handleSessionToken(req, res) {
   }
 }
 
-// ---------- Bản chỉ có giọng (ElevenLabs) ----------
-async function handleVoiceToken(req, res) {
-  const cfg = config();
-  if (!accessOk(req)) {
-    return sendJson(res, 403, { error: "bad_code", message: "Đường dẫn chưa đúng. Hãy nhờ người thân gửi lại đường dẫn đầy đủ." });
+// ---------- Bản chỉ có giọng (ElevenLabs nghe và đọc, Claude trả lời) ----------
+const MAX_TURNS_PER_HOUR = Number(process.env.MAX_TURNS_PER_HOUR || 600);
+const recentTurns = [];
+function overTurnLimit() {
+  const cutoff = Date.now() - 3600_000;
+  while (recentTurns.length && recentTurns[0] < cutoff) recentTurns.shift();
+  if (recentTurns.length >= MAX_TURNS_PER_HOUR) return true;
+  recentTurns.push(Date.now());
+  return false;
+}
+
+// Kiểm tra chung cho các API giọng nói. Trả về null nếu đã gửi lỗi cho trình duyệt.
+async function voiceRequest(req, res) {
+  const fail = (status, error, message) => { sendJson(res, status, { error, message }); return null; };
+  if (!accessOk(req)) return fail(403, "bad_code", "Đường dẫn chưa đúng. Hãy nhờ người thân gửi lại đường dẫn đầy đủ.");
+  if (!voice.elevenKey()) return fail(500, "missing_api_key", "Chưa có ELEVENLABS_API_KEY.");
+  if (!voice.claudeKey()) return fail(500, "missing_api_key", "Chưa có ANTHROPIC_API_KEY.");
+  let body;
+  try {
+    body = JSON.parse((await readBody(req, 300_000)) || "{}") || {};
+  } catch {
+    return fail(400, "bad_request", "Dữ liệu gửi lên không hợp lệ.");
   }
-  if (overLimit()) {
+  return {
+    lang: body.lang === "en" ? "en" : "vi",
+    personaName: config().personaName,
+    userName: clean(body.name, 40),
+    address: ADDRESS_TERMS.includes(body.address) ? body.address : "bác",
+    region: REGIONS[body.region] ? body.region : "bac",
+    brain: body.brain === "smart" ? "smart" : "fast",
+    history: body.history,
+    resume: body.resume === true,
+  };
+}
+
+// Mở cuộc trò chuyện (hoặc nối lại phần nghe khi rớt mạng: resume).
+async function handleVoiceSession(req, res) {
+  const v = await voiceRequest(req, res);
+  if (!v) return;
+  if (v.resume ? overTurnLimit() : overLimit()) {
     return sendJson(res, 429, { error: "too_many", message: "Vừa rồi đã trò chuyện nhiều lần. Hãy nghỉ một lát rồi quay lại sau nhé." });
   }
-  if (!voiceAgent.apiKey()) {
-    return sendJson(res, 500, { error: "missing_api_key", message: "Chưa có ELEVENLABS_API_KEY. Người quản lý cần thêm API key của ElevenLabs trên Netlify." });
-  }
-  let body = {};
   try {
-    body = JSON.parse((await readBody(req)) || "{}");
-  } catch {
-    return sendJson(res, 400, { error: "bad_request", message: "Dữ liệu gửi lên không hợp lệ." });
-  }
-  const lang = body.lang === "en" ? "en" : "vi";
-  try {
-    const session = await voiceAgent.startVoiceSession({
-      personaName: cfg.personaName,
-      lang,
-      userName: clean(body.name, 40),
-      address: ADDRESS_TERMS.includes(body.address) ? body.address : "bác",
-      region: REGIONS[body.region] ? body.region : "bac",
-      brain: body.brain === "smart" ? "smart" : "fast",
-      attempt: Math.max(0, Math.min(3, Number(body.attempt) || 0)),
-    });
-    recent.push(Date.now());
-    return sendJson(res, 200, session);
+    const [sttUrl, picked] = await Promise.all([voice.sttUrl(v.lang), voice.resolveVoice(v.lang, v.region)]);
+    if (!v.resume) recent.push(Date.now());
+    return sendJson(res, 200, { sttUrl, llm: voice.LLMS[v.brain], voiceFallback: picked.fallback, maxSeconds: voice.MAX_SECONDS });
   } catch (err) {
     console.error("[ElevenLabs]", err.message);
-    return sendJson(res, 502, { error: "eleven_error", status: err.status, message: voiceAgent.friendlyVoiceError(err, lang) });
+    return sendJson(res, 502, { error: "voice_error", message: voice.friendlyError(err, v.lang) });
   }
+}
+
+// Một lượt nói: trả về từng dòng JSON (NDJSON), mỗi dòng là một câu kèm âm thanh.
+async function handleVoiceTurn(req, res) {
+  const v = await voiceRequest(req, res);
+  if (!v) return;
+  if (overTurnLimit()) return sendJson(res, 429, { error: "too_many", message: "Vừa rồi đã trò chuyện nhiều. Hãy nghỉ một lát rồi quay lại sau nhé." });
+  const gone = new AbortController();
+  res.on("close", () => gone.abort()); // người dùng ngắt lời: dừng Claude và TTS để khỏi tốn tiền
+  res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
+  await voice.runTurn({ ...v, signal: gone.signal, emit: (o) => { if (!gone.signal.aborted) res.write(JSON.stringify(o) + "\n"); } });
+  res.end();
 }
 
 function handleConfig(req, res) {
@@ -384,7 +412,8 @@ function handleConfig(req, res) {
   sendJson(res, 200, {
     accessOk: accessOk(req),
     hasApiKey: Boolean(cfg.apiKey),
-    hasVoiceKey: Boolean(voiceAgent.apiKey()),
+    hasVoiceKey: Boolean(voice.elevenKey()),
+    hasClaudeKey: Boolean(voice.claudeKey()),
     personaName: cfg.personaName,
     languages: { vi: true, en: true }, // giọng được tự chọn nếu chưa đặt ID
   });
@@ -429,31 +458,12 @@ async function handleRequest(req, res, { serveFiles = true } = {}) {
   if (route) pathname = "/api/" + route;
   try {
     if (pathname === "/api/session-token" && req.method === "POST") return await handleSessionToken(req, res);
-    if (pathname === "/api/voice-token" && req.method === "POST") return await handleVoiceToken(req, res);
+    if (pathname === "/api/voice-session" && req.method === "POST") return await handleVoiceSession(req, res);
+    if (pathname === "/api/voice-turn" && req.method === "POST") return await handleVoiceTurn(req, res);
     if (pathname === "/api/voice-diag" && req.method === "GET") {
       if (!accessOk(req) && url.searchParams.get("code") !== process.env.ACCESS_CODE) return sendJson(res, 403, { error: "bad_code" });
-      const v = Math.max(0, Math.min(5, Number(url.searchParams.get("v")) || 0));
-      const q = (k) => (url.searchParams.get(k) || "").replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 60);
-      try {
-        if (url.searchParams.get("info")) return sendJson(res, 200, await voiceAgent.agentInfo(config().personaName));
-        if (url.searchParams.get("probe")) {
-          const r = await voiceAgent.probeAgent({ llm: q("llm"), tts: q("tts"), lang: q("lang"), voice: q("voice") });
-          console.log(`[ElevenLabs] Thử agent tạm: ${JSON.stringify(r).slice(0, 800)}`);
-          return sendJson(res, 200, r);
-        }
-        const r = await voiceAgent.diagnose(config().personaName, v);
-        console.log(`[ElevenLabs] Kiểm tra v=${v}: ${JSON.stringify(r).slice(0, 800)}`);
-        return sendJson(res, 200, { v, node: process.version, ...r });
-      } catch (e) {
-        return sendJson(res, 200, { v, node: process.version, ok: false, error: e.message });
-      }
-    }
-    if (pathname === "/api/voice-report" && req.method === "POST") {
-      if (!accessOk(req)) return sendJson(res, 403, { error: "bad_code" });
-      let info = {};
-      try { info = JSON.parse((await readBody(req, 5000)) || "{}"); } catch {}
-      await voiceAgent.reportEnd(info);
-      return sendJson(res, 200, { ok: true });
+      if (overTurnLimit()) return sendJson(res, 429, { error: "too_many" });
+      return sendJson(res, 200, { node: process.version, ...(await voice.diagnose()) });
     }
     if (pathname === "/api/config" && req.method === "GET") return handleConfig(req, res);
     if (pathname === "/healthz" || pathname === "/api/healthz") { res.writeHead(200); return res.end("ok"); }
@@ -462,6 +472,7 @@ async function handleRequest(req, res, { serveFiles = true } = {}) {
     res.end();
   } catch (err) {
     console.error(err);
+    if (res.headersSent) return res.end();
     sendJson(res, 500, { error: "server", message: "Có lỗi trên máy chủ." });
   }
 }
@@ -473,6 +484,8 @@ if (require.main === module) {
     const cfg = config();
     console.log(`\n  Người Bạn Đồng Hành đang chạy tại:  http://localhost:${PORT}\n`);
     if (!cfg.apiKey) console.log("  ⚠  Chưa có ANAM_API_KEY trong file .env");
+    if (!voice.claudeKey()) console.log("  ⚠  Chưa có ANTHROPIC_API_KEY trong file .env (cần cho trang /voice)");
+    if (!voice.elevenKey()) console.log("  ⚠  Chưa có ELEVENLABS_API_KEY trong file .env (cần cho trang /voice)");
     if (!cfg.voices.vi) console.log("  ℹ  Chưa đặt VOICE_ID_VI – sẽ tự chọn một giọng tiếng Việt của Anam");
     console.log("");
   });

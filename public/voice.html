@@ -273,10 +273,10 @@
     </section>
   </main>
 
-<script src="/vendor/elevenlabs-client.min.js"></script>
+<script src="/voice-call.js"></script>
 <script>
 (() => {
-  const { Conversation } = window.ElevenLabsClient || {};
+  const { VoiceCall } = window.VoiceCallLib || {};
 
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } },
@@ -288,7 +288,7 @@
   const T = {
     vi: {
       connecting: "Đang kết nối…", micAsk: "Vui lòng bấm “Cho phép” để dùng micro",
-      listening: (you) => `Đang nghe ${you} nói…`, speaking: (n) => `${n} đang nói…`, muted: "Đã tắt tiếng micro",
+      listening: (you) => `Đang nghe ${you} nói…`, speaking: (n) => `${n} đang nói…`, thinking: (n) => `${n} đang nghĩ…`, muted: "Đã tắt tiếng micro",
       mute: "Tắt tiếng", unmute: "Bật tiếng", end: "Kết thúc",
       showText: "Hiện lời nói trên màn hình", hideText: "Ẩn lời nói", you: "Bạn", noText: "Lời nói sẽ hiện ở đây.",
       byeTitle: "Cảm ơn đã trò chuyện!", byeText: (you) => `Rất vui được trò chuyện với ${you}. Hẹn gặp lại nhé!`,
@@ -302,7 +302,7 @@
     },
     en: {
       connecting: "Connecting…", micAsk: "Please tap “Allow” to use the microphone",
-      listening: () => "Listening…", speaking: (n) => `${n} is speaking…`, muted: "Microphone is off",
+      listening: () => "Listening…", speaking: (n) => `${n} is speaking…`, thinking: (n) => `${n} is thinking…`, muted: "Microphone is off",
       mute: "Mute", unmute: "Unmute", end: "End",
       showText: "Show words on screen", hideText: "Hide words", you: "You", noText: "The conversation will appear here.",
       byeTitle: "Thank you for chatting!", byeText: () => "It was lovely talking with you. See you next time!",
@@ -364,7 +364,7 @@
     n.classList.remove("hidden");
   }
   (async () => {
-    if (!Conversation) notice("Chưa tải được thư viện giọng nói.", " Hãy tải lại trang.");
+    if (!VoiceCall) notice("Chưa tải được thư viện giọng nói.", " Hãy tải lại trang.");
     try {
       const r = await fetch("/api/config", { headers: authHeaders });
       const cfg = await r.json();
@@ -372,16 +372,16 @@
       if (cfg.accessOk === false) {
         $("start-vi").disabled = $("start-en").disabled = true;
         notice("Đường dẫn chưa đúng.", " Hãy nhờ người thân gửi lại đường dẫn đầy đủ.");
-      } else if (cfg.hasVoiceKey === false) {
+      } else if (cfg.hasVoiceKey === false || cfg.hasClaudeKey === false) {
         $("start-vi").disabled = $("start-en").disabled = true;
-        notice("Bản chỉ có giọng chưa sẵn sàng.", " Người quản lý cần thêm ELEVENLABS_API_KEY trên Netlify rồi deploy lại.");
+        notice("Bản chỉ có giọng chưa sẵn sàng.", ` Người quản lý cần thêm ${[cfg.hasVoiceKey === false && "ELEVENLABS_API_KEY", cfg.hasClaudeKey === false && "ANTHROPIC_API_KEY"].filter(Boolean).join(" và ")} vào file .env (hoặc biến môi trường trên Netlify) rồi chạy lại.`);
       }
     } catch { /* vẫn cho thử */ }
   })();
 
   // ---------- Trạng thái cuộc gọi ----------
   let lang = "vi", conv = null, starting = false, muted = false, mode = "listening";
-  let timerId = null, startAt = 0, rafId = 0, endedBy = "", convId = "", errors = [], heardAgent = false;
+  let timerId = null, startAt = 0, rafId = 0, micDb = -100, callNo = 0;
   const t = () => T[lang];
   const callName = () => {
     const n = nameInput.value.trim();
@@ -396,13 +396,13 @@
     if (!conv) return;
     if (muted) return setState("muted", t().muted);
     if (mode === "speaking") return setState("speaking", t().speaking(personaName));
+    if (mode === "thinking") return setState("listening", t().thinking(personaName));
     setState("listening", t().listening(callName()));
   }
 
   // ---------- Đo độ trễ ----------
-  // Mốc 1: lần cuối phát hiện người dùng còn nói (VAD của ElevenLabs, nếu không có thì dùng mức âm micro).
-  // Mốc 2: lúc âm thanh trả lời của AI thật sự phát ra loa (mức âm đầu ra vượt ngưỡng).
-  const lat = { list: [], lastSpeech: 0, awaiting: false, vadSeen: false };
+  // Mốc 1: lần cuối micro còn nghe tiếng người dùng. Mốc 2: lúc câu trả lời đầu tiên phát ra loa.
+  const lat = { list: [] };
   function fmt(ms) { return (ms / 1000).toFixed(2).replace(".", lang === "vi" ? "," : ".") + " s"; }
   function renderLatency() {
     const L = lat.list;
@@ -415,23 +415,10 @@
     const max = Math.max(2500, ...L);
     $("bars").innerHTML = L.slice(-24).map((v) => `<div class="bar${v > 1800 ? " slow" : ""}" style="height:${Math.max(6, (v / max) * 100)}%" title="${fmt(v)}"></div>`).join("");
   }
-  function userSpokeNow() {
-    if (mode === "speaking" || muted) return;
-    lat.lastSpeech = performance.now();
-    lat.awaiting = true;
-  }
   function loop() {
     if (!conv) return;
-    let inV = 0, outV = 0;
-    try { inV = conv.getInputVolume() || 0; outV = conv.getOutputVolume() || 0; } catch {}
-    // Không có VAD thì dùng mức âm micro (0 = -100 dB, 1 = -30 dB; 0,62 ≈ -57 dB).
-    if (!lat.vadSeen && outV < 0.05 && inV > 0.62) userSpokeNow();
-    if (lat.awaiting && outV > 0.3 && lat.lastSpeech) {
-      const ms = performance.now() - lat.lastSpeech;
-      lat.awaiting = false; lat.lastSpeech = 0;
-      if (ms > 80 && ms < 15000) { lat.list.push(ms); renderLatency(); }
-    }
-    const v = Math.max(inV * (mode === "speaking" ? 0 : 1), outV);
+    const level = (db) => Math.max(0, Math.min(1, (db + 100) / 70)); // -100 dB → 0, -30 dB → 1
+    const v = Math.max(mode === "speaking" ? 0 : level(micDb), level(conv.outputDb()));
     $("orb").style.setProperty("--orb", (1 + Math.max(0, v - 0.35) * 0.5).toFixed(3));
     $("halo").style.setProperty("--halo", (1 + Math.max(0, v - 0.3) * 0.9).toFixed(3));
     rafId = requestAnimationFrame(loop);
@@ -455,16 +442,11 @@
   };
 
   // ---------- Bắt đầu ----------
-  // Nếu ElevenLabs từ chối mở cuộc gọi, tự thử cách "nhẹ" hơn (tối đa 3 lần). Nhớ cách đã chạy được trong 1 giờ.
-  const MAX_ATTEMPT = 3;
-  function savedAttempt() {
-    try { const a = JSON.parse(store.get("voiceAttempt", "null")); if (a && Date.now() - a.at < 3600_000) return a.n; } catch {}
-    return 0;
-  }
-  async function start(chosenLang, attempt = savedAttempt()) {
+  async function start(chosenLang) {
     if (starting || conv) return;
-    starting = true; lang = chosenLang; muted = false; mode = "listening"; endedBy = ""; convId = ""; errors = []; heardAgent = false; startAt = Date.now();
-    lat.list = []; lat.awaiting = false; lat.lastSpeech = 0; lat.vadSeen = false; renderLatency();
+    starting = true; lang = chosenLang; muted = false; mode = "listening"; micDb = -100;
+    const no = ++callNo; // đổi số khi người dùng bấm Kết thúc giữa lúc đang kết nối
+    lat.list = []; renderLatency();
     document.documentElement.lang = lang;
     $("lat-title").textContent = t().latTitle; $("lat-note").textContent = t().latNote;
     $("lat-l1").textContent = t().l1; $("lat-l2").textContent = t().l2; $("lat-l3").textContent = t().l3; $("lat-l4").textContent = t().l4;
@@ -478,93 +460,63 @@
     show("call");
     setState("connecting", t().micAsk);
 
-    // Xin micro trước (chỉ để hỏi quyền; thư viện sẽ tự mở micro).
+    // Tạo AudioContext ngay trong lúc bấm nút, nếu không iPhone sẽ chặn tiếng.
+    let ctx = null, stream = null;
+    const abandon = () => { if (stream) stream.getTracks().forEach((tr) => tr.stop()); if (ctx) ctx.close().catch(() => {}); };
     try {
-      const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      s.getTracks().forEach((tr) => tr.stop());
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      ctx.resume();
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     } catch (e) {
+      abandon();
+      if (no !== callNo) return;
       starting = false;
       return showEnd(t().micDeniedTitle, t().micDeniedText);
     }
+    if (no !== callNo) return abandon();
 
     setState("connecting", t().connecting);
-    let session;
+    const base = { lang, name: nameInput.value.trim(), address: getAddress(), region: getRegion(), brain: getBrain() };
+    const post = (path, extra, signal) => fetch(path, {
+      method: "POST", signal,
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({ ...base, ...extra }),
+    });
     try {
-      const r = await fetch("/api/voice-token", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders },
-        body: JSON.stringify({ lang, name: nameInput.value.trim(), address: getAddress(), region: getRegion(), brain: getBrain(), attempt }),
-      });
-      session = await r.json().catch(() => ({}));
-      if (!r.ok || !session.token) throw new Error(session.message || "Không lấy được mã kết nối.");
-    } catch (e) {
-      starting = false;
-      return showEnd(t().errorTitle, e.message);
-    }
-
-    let dead = false;
-    const connectAt = Date.now();
-    try {
-      const c = await Conversation.startSession({
-        conversationToken: session.token,
-        connectionType: "webrtc",
-        overrides: session.overrides,
-        onConnect: ({ conversationId } = {}) => {
-          convId = conversationId || convId;
-          startAt = Date.now();
-          timerId = setInterval(() => {
-            const s = Math.floor((Date.now() - startAt) / 1000);
-            $("timer").textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-          }, 500);
-          $("btn-mic").disabled = false;
-          refreshStatus();
-        },
-        onModeChange: ({ mode: m }) => { mode = m; refreshStatus(); },
-        onVadScore: ({ vadScore }) => { lat.vadSeen = true; if (vadScore > 0.6) userSpokeNow(); },
-        onMessage: ({ message, source, role }) => { if ((role || source) !== "user") heardAgent = true; addMsg((role || source) === "user" ? "user" : "ai", message); },
-        onError: (message, ctx) => { console.warn("[ElevenLabs]", message, ctx); errors.push(String(message).slice(0, 200)); },
-        onDisconnect: (details) => {
-          dead = true;
-          const reason = details && details.reason;
-          const elapsedS = Math.round((Date.now() - startAt) / 1000);
-          try { convId = convId || (conv && conv.getId && conv.getId()) || ""; } catch {}
-          try {
-            fetch("/api/voice-report", {
-              method: "POST", keepalive: true,
-              headers: { "Content-Type": "application/json", ...authHeaders },
-              body: JSON.stringify({ attempt, conversationId: convId, reason: endedBy === "user" ? "user" : reason, elapsed: elapsedS,
-                closeCode: details && details.closeCode, closeReason: details && details.closeReason,
-                message: details && details.message, errors: errors.join(" | ") }),
-            }).catch(() => {});
-          } catch {}
-          cleanup();
-          if (endedBy === "user") return showBye();
-          if ((reason === "error" || reason === "agent") && !heardAgent && (Date.now() - connectAt) < 8000 && attempt < MAX_ATTEMPT) {
-            const retry = () => (starting ? setTimeout(retry, 200) : start(lang, attempt + 1));
-            setTimeout(retry, 300);
-            return setState("connecting", lang === "vi" ? "Đang thử cách kết nối khác…" : "Trying another way to connect…");
-          }
-          const elapsed = (Date.now() - startAt) / 1000;
-          if (reason === "agent" && session.maxSeconds && elapsed >= session.maxSeconds - 15) return showEnd(t().timeTitle, t().timeText);
-          if (reason === "agent" && details.closeReason) return showEnd(t().lostTitle, details.closeReason + ". " + t().lostText);
-          if (reason === "agent" && elapsedS < 15) return showEnd(t().lostTitle, (errors[0] ? errors[0] + ". " : "") + t().lostText);
-          if (reason === "error") return showEnd(t().lostTitle, (details.message ? details.message + ". " : "") + t().lostText);
-          showBye();
-        },
-      });
-      if (dead) { try { c.endSession(); } catch {} return; }
-      conv = c;
-      if (attempt > 0) store.set("voiceAttempt", JSON.stringify({ n: attempt, at: Date.now() }));
-      if (session.attempt >= 2) $("brain-badge").textContent = session.llm;
+      const r = await post("/api/voice-session");
+      const session = await r.json().catch(() => ({}));
+      if (no !== callNo) return abandon();
+      if (!r.ok || !session.sttUrl) throw new Error(session.message || t().lostText);
       if (session.voiceFallback) $("brain-badge").textContent += lang === "vi" ? " · giọng tạm thay thế" : " · fallback voice";
-      // Nếu "onConnect" đã chạy trước khi gán conv thì cập nhật lại giao diện.
-      refreshStatus();
-      cancelAnimationFrame(rafId); rafId = requestAnimationFrame(loop);
+      conv = new VoiceCall({
+        ctx, stream, session, post,
+        on: {
+          ready() {
+            startAt = Date.now();
+            timerId = setInterval(() => {
+              const s = Math.floor((Date.now() - startAt) / 1000);
+              $("timer").textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+              if (s >= session.maxSeconds) { hangUp(); showEnd(t().timeTitle, t().timeText); }
+            }, 500);
+            $("btn-mic").disabled = false;
+            refreshStatus();
+          },
+          mode(m) { mode = m; if (startAt) refreshStatus(); },
+          message: addMsg,
+          latency(ms) { if (ms > 80 && ms < 15000) { lat.list.push(ms); renderLatency(); } },
+          level(db) { micDb = db; },
+          fail(message) { cleanup(); showEnd(t().lostTitle, (message ? message + " " : "") + t().lostText); },
+        },
+      });
+      startAt = 0;
+      rafId = requestAnimationFrame(loop);
+      await conv.start();
     } catch (e) {
-      conv = null;
+      if (no !== callNo) return;
+      if (conv) hangUp(); else abandon();
       showEnd(t().errorTitle, String((e && e.message) || e));
     } finally {
-      starting = false;
+      if (no === callNo) starting = false;
     }
   }
 
@@ -573,12 +525,11 @@
     cancelAnimationFrame(rafId);
     conv = null;
   }
-  async function stop() {
-    endedBy = "user";
-    const c = conv;
-    if (!c) return showBye();
-    try { await c.endSession(); } catch {}
-    if (conv) { cleanup(); showBye(); }
+  function hangUp() { const c = conv; cleanup(); if (c) c.stop(); }
+  function stop() {
+    callNo++; starting = false;
+    hangUp();
+    showBye();
   }
   function summaryHtml() {
     const L = lat.list;
@@ -602,13 +553,12 @@
   $("btn-mic").onclick = () => {
     if (!conv) return;
     muted = !muted;
-    try { conv.setMicMuted(muted); } catch {}
+    conv.setMuted(muted);
     $("btn-mic").setAttribute("aria-pressed", String(muted));
     $("mic-label").textContent = muted ? t().unmute : t().mute;
-    if (muted) lat.awaiting = false;
     refreshStatus();
   };
-  window.addEventListener("pagehide", () => { if (conv) { endedBy = "user"; try { conv.endSession(); } catch {} } });
+  window.addEventListener("pagehide", () => { hangUp(); });
 })();
 </script>
 </body>

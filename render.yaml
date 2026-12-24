@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     region: singapore
-    buildCommand: echo "Không cần cài thư viện"
+    buildCommand: npm install
     startCommand: node server.js
     healthCheckPath: /healthz
     envVars:
