@@ -291,8 +291,8 @@ test("đo độ trễ: tính cả đoạn nói nhỏ, bỏ tiếng ồn sau câu
   c.stop();
 });
 
-test("Haiku không suy nghĩ trước, Sonnet giữ nguyên", async () => {
-  for (const [brain, want] of [["fast", { type: "disabled" }], ["smart", undefined]]) {
+test("Haiku và Sonnet 5.5 không suy nghĩ trước, mỗi mô hình một cách tắt", async () => {
+  for (const [brain, want] of [["fast", { type: "disabled" }], ["smart", { type: "between_tools" }]]) {
     await lines(await post("/api/voice-turn", { history: hello, brain }));
     assert.deepEqual(state.claude.at(-1).body.thinking, want);
   }

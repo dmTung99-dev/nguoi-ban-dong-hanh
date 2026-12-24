@@ -156,9 +156,9 @@ async function warmClaude() {
 // Sonnet 5.5 trở lên: nếu bộ lọc an toàn từ chối nhầm thì API tự chuyển sang mô hình khác. Haiku không có tính năng này.
 const canFallback = (model) => /^claude-(sonnet-5-[56]|opus-5(-[56])?|fable-5-[12])$/.test(model);
 
-// Haiku 5.5 mặc định tự suy nghĩ trước ở một số lượt, làm chữ đầu tiên tới sau 1,4–3 giây thay vì khoảng 0,8 giây. Trò chuyện ngắn thì không cần.
-// Sonnet không nhận thiết lập này nên giữ nguyên.
-const canSkipThinking = (model) => model === "claude-haiku-5-5";
+// Haiku 5.5 và Sonnet 5.5 mặc định tự suy nghĩ trước ở một số lượt, làm chữ đầu tiên tới chậm thêm 1–3 giây. Trò chuyện ngắn thì không cần.
+// Mỗi mô hình có cách tắt riêng, gửi nhầm là bị API từ chối. Mô hình khác (như Sonnet 5.6) không tắt được nên không gửi gì.
+const THINKING_OFF = { "claude-haiku-5-5": { type: "disabled" }, "claude-sonnet-5-5": { type: "between_tools" } };
 
 function openClaude({ model, system, messages, signal }) {
   const body = {
@@ -166,7 +166,7 @@ function openClaude({ model, system, messages, signal }) {
     max_tokens: 4000,
     output_config: { effort: "low" }, // nói chuyện thường ngày: ưu tiên trả lời nhanh
     cache_control: { type: "ephemeral" },
-    ...(canSkipThinking(model) ? { thinking: { type: "disabled" } } : {}),
+    ...(THINKING_OFF[model] ? { thinking: THINKING_OFF[model] } : {}),
   };
   return canFallback(model)
     ? anthropic().beta.messages.stream({ ...body, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" }, { signal })
