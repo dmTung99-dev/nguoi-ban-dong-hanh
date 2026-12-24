@@ -6,6 +6,7 @@
   "private": true,
   "scripts": {
     "start": "node server.js",
+    "dev": "node --watch server.js",
     "test": "node --test",
     "voices": "node list-voices.js",
     "avatars": "node list-avatars.js"

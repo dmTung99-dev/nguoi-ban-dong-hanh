@@ -1,2 +1,12 @@
 .env
 node_modules/
+.codegraph/
+.claude/settings.local.json
+.netlify/
+.vercel/
+.DS_Store
+*.log
+.env.*
+!.env.example
+# Ghi chú nội bộ và log cuộc gọi (có nội dung trò chuyện riêng tư), chỉ giữ trên máy. Khi thật sự cần đưa lên: git add -f
+docs/
