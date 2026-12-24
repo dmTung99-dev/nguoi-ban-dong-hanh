@@ -146,3 +146,10 @@ test("nhận ra tiếng vọng từ loa, không nhầm với lời người dùn
   assert.ok(isFiller("Dạ vâng."));
   assert.ok(!isFiller("Thôi"));
 });
+
+test("lời dặn có giờ Việt Nam dù máy chủ chạy giờ quốc tế", () => {
+  const { vietnamNow, buildSystemPrompt } = require("../prompts.js");
+  assert.equal(vietnamNow(new Date("2026-12-24T00:07:00Z")), "7 giờ 5 phút sáng, thứ năm, ngày 24 tháng 12 năm 2026");
+  assert.match(vietnamNow(new Date("2026-12-24T17:00:00Z")), /^12 giờ khuya, thứ sáu, ngày 25/);
+  assert.match(buildSystemPrompt({ lang: "vi", personaName: "Mai", address: "bác", region: "nam" }), /Bây giờ ở Việt Nam là \d+ giờ/);
+});
