@@ -388,6 +388,7 @@ async function handleVoiceSession(req, res) {
   try {
     const [sttUrl, picked] = await Promise.all([voice.sttUrl(v.lang), voice.resolveVoice(v.lang, v.region)]);
     if (!v.resume) recent.push(Date.now());
+    console.log(v.resume ? "[Voice] Nối lại STT cho cuộc đang gọi" : `[Voice] Mở cuộc mới: ${v.lang}, miền ${v.region}, ${voice.LLMS[v.brain]}`);
     return sendJson(res, 200, { sttUrl, llm: voice.LLMS[v.brain], voiceFallback: picked.fallback, maxSeconds: voice.MAX_SECONDS });
   } catch (err) {
     console.error("[ElevenLabs]", err.message);
@@ -480,6 +481,8 @@ async function handleRequest(req, res, { serveFiles = true } = {}) {
 module.exports = { handleRequest };
 
 if (require.main === module) {
+  // Chỉ ghi nội dung trò chuyện khi chạy trên máy mình, không ghi trên Render, Netlify hay Vercel.
+  voice.logging.text = !process.env.RENDER;
   http.createServer((req, res) => handleRequest(req, res)).listen(PORT, () => {
     const cfg = config();
     console.log(`\n  Người Bạn Đồng Hành đang chạy tại:  http://localhost:${PORT}\n`);
@@ -488,5 +491,13 @@ if (require.main === module) {
     if (!voice.elevenKey()) console.log("  ⚠  Chưa có ELEVENLABS_API_KEY trong file .env (cần cho trang /voice)");
     if (!cfg.voices.vi) console.log("  ℹ  Chưa đặt VOICE_ID_VI – sẽ tự chọn một giọng tiếng Việt của Anam");
     console.log("");
+    // Từ đây mỗi dòng log có giờ ở đầu. Netlify và Vercel tự ghi giờ nên không cần.
+    for (const level of ["log", "warn", "error"]) {
+      const write = console[level].bind(console);
+      console[level] = (...a) => {
+        const d = new Date();
+        write(`${d.toTimeString().slice(0, 8)}.${String(d.getMilliseconds()).padStart(3, "0")}`, ...a);
+      };
+    }
   });
 }

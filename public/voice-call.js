@@ -20,6 +20,11 @@
 
   const FATAL_STT = new Set(["auth_error", "quota_exceeded", "unaccepted_terms"]);
 
+  // Log chẩn đoán trong Console của trình duyệt, lọc theo chữ "[Call". Giờ ở đầu dòng cùng dạng với log máy chủ để dễ đối chiếu.
+  const stamp = () => { const d = new Date(); return `${d.toTimeString().slice(0, 8)}.${String(d.getMilliseconds()).padStart(3, "0")} [Call]`; };
+  const log = (...a) => console.log(stamp(), ...a);
+  const warn = (...a) => console.warn(stamp(), ...a);
+
   class VoiceCall {
     // post(path, extraBody, signal) → Response.  on: { ready, mode, message, latency, level, fail }
     constructor({ ctx, stream, session, post, on }) {
@@ -27,6 +32,10 @@
       this.history = []; this.mode = "listening"; this.muted = false; this.closed = false;
       this.sources = new Set(); this.nextTime = 0; this.turnId = 0; this.turnAbort = null; this.failures = 0;
       this.said = ""; this.quietAt = 0; this.lastSpeech = 0; this.sttRetries = 0; this.started = false;
+      this.heard = ""; // câu vừa chốt
+      this.resumeMs = 2500; this.resumeTimer = null;
+      // Chỉ dùng cho log: lần cuối có diễn biến, lần cuối STT trả chữ, câu đang nghe dở, số khung 100 ms có tiếng mà STT chưa trả chữ.
+      this.dbg = { at: performance.now(), pending: "", loud: 0, warned: false };
     }
 
     async start() {
@@ -36,7 +45,29 @@
       this.mic = new AudioWorkletNode(this.ctx, "mic-worklet", { numberOfOutputs: 0, channelCount: 1, channelCountMode: "explicit" });
       this.mic.port.onmessage = ({ data }) => this._mic(data);
       this.ctx.createMediaStreamSource(this.stream).connect(this.mic);
+      log("Bắt đầu, AudioContext:", this.ctx.state);
+      this.ctx.onstatechange = () => log("AudioContext:", this.ctx.state);
+      for (const t of this.stream.getTracks()) { t.onmute = () => warn("Micro bị hệ thống tạm ngắt"); t.onunmute = () => log("Micro hoạt động lại"); t.onended = () => warn("Micro đã dừng"); }
       this._connect(this.session.sttUrl);
+    }
+    _touch() { this.dbg.at = performance.now(); this.dbg.warned = false; }
+    // Chỉ ghi log khi im lặng bất thường, không thay đổi cuộc gọi.
+    _watch(db) {
+      const g = this.dbg;
+      if (this.mode === "listening" && db > -45) g.loud++;
+      const quiet = performance.now() - g.at, last = this.history[this.history.length - 1];
+      if (g.warned || !this.started || quiet < 4000) return;
+      let why = "";
+      if (this.mode === "thinking") { if (quiet > 8000) why = "chờ máy chủ trả lời quá lâu"; }
+      else if (this.mode === "listening") {
+        if (!this.sttReady) why = "mất kết nối STT";
+        else if (g.pending) why = "STT đã nghe được chữ nhưng chưa chốt câu (không có committed_transcript)";
+        else if (last && last.role === "user") why = "đã có câu của người dùng nhưng không có lượt trả lời nào đang chạy";
+        else if (g.loud >= 10) why = "micro có tiếng nhưng STT không trả về chữ";
+      }
+      if (!why) return;
+      g.warned = true;
+      warn("⚠ KHÔNG PHẢN HỒI:", why, { mode: this.mode, giayImLang: +(quiet / 1000).toFixed(1), dangNgheDo: g.pending, khungCoTieng: g.loud, micDb: Math.round(db), stt: this.ws && this.ws.readyState, audio: this.ctx.state, luotCuoi: last && last.role });
     }
 
     stop() {
@@ -48,7 +79,7 @@
       this.ctx.close().catch(() => {});
     }
     _fail(message) { if (this.closed) return; this.stop(); this.on.fail(message); }
-    setMuted(m) { this.muted = m; this.lastSpeech = 0; }
+    setMuted(m) { log(m ? "Tắt micro" : "Bật micro"); this.muted = m; this.lastSpeech = 0; }
     outputDb() {
       if (!this.out) return -100;
       const a = new Float32Array(this.out.fftSize); this.out.getFloatTimeDomainData(a);
@@ -60,6 +91,7 @@
       if (this.closed) return;
       if (this.muted) { new Int16Array(pcm).fill(0); db = -100; } // vẫn gửi im lặng để giữ kết nối
       this.on.level(db);
+      this._watch(db);
       if (this.mode === "listening" && db > -45) this.lastSpeech = performance.now();
       if (this.ws && this.ws.readyState === 1 && this.sttReady)
         this.ws.send(JSON.stringify({ message_type: "input_audio_chunk", audio_base_64: b64(pcm), commit: false, sample_rate: 16000 }));
@@ -71,20 +103,22 @@
       ws.onmessage = (m) => {
         const d = JSON.parse(m.data);
         if (d.message_type === "session_started") {
+          log("STT đã kết nối"); this._touch();
           this.sttReady = true; this.sttRetries = 0;
           if (!this.started) { this.started = true; this.on.ready(); this._turn(); }
         } else if (d.message_type === "partial_transcript") this._partial(d.text || "");
         else if (d.message_type === "committed_transcript") this._committed(d.text || "");
         else if (d.error) {
           reason = String(d.error);
-          console.warn("[STT]", d.message_type, d.error);
+          warn("STT báo lỗi:", d.message_type, d.error);
           if (FATAL_STT.has(d.message_type)) this._fail(reason);
-        }
+        } else log("STT gửi loại tin khác:", d.message_type);
       };
-      ws.onclose = (e) => { if (!this.closed && this.ws === ws) this._reconnect(e.reason || reason); };
+      ws.onclose = (e) => { if (!this.closed) warn(`STT đóng kết nối (${e.code})`, e.reason || reason, this.dbg.pending ? `– mất câu đang nghe dở: "${this.dbg.pending}"` : ""); if (!this.closed && this.ws === ws) this._reconnect(e.reason || reason); };
     }
     async _reconnect(reason) {
       this.sttReady = false;
+      log("Nối lại STT, lần", this.sttRetries + 1);
       if (++this.sttRetries > 3) return this._fail(reason || "");
       await new Promise((r) => setTimeout(r, 400 * this.sttRetries));
       if (this.closed) return;
@@ -98,21 +132,41 @@
 
     _partial(text) {
       if (!words(text).length) return;
+      // STT gửi lại chữ của chính câu vừa chốt: không phải người dùng nói tiếp.
+      if (this.mode === "thinking" && (words(this.heard).join(" ") + " ").startsWith(words(text).join(" ") + " ")) return log(`Bỏ qua chữ lặp lại của câu vừa chốt: "${text}"`);
+      if (text !== this.dbg.pending) { log(`Nghe dở (${this.mode}): "${text}"`); this._touch(); }
+      this.dbg.pending = text; this.dbg.loud = 0;
       if (this.mode === "speaking") {
-        if (words(text).length >= 2 && !isFiller(text) && !isEcho(text, this.said)) this._cut(); // ngắt lời AI
-      } else if (this.mode === "thinking") this._cut(); // người dùng nói tiếp: chờ nói xong rồi trả lời gộp
+        if (words(text).length >= 2 && !isFiller(text) && !isEcho(text, this.said)) this._cut("người dùng ngắt lời AI"); // ngắt lời AI
+      } else if (this.mode === "thinking") this._cut("có thêm chữ khi AI đang nghĩ, chờ STT chốt câu"); // người dùng nói tiếp: chờ nói xong rồi trả lời gộp
+      this._resumeLater();
+    }
+    // Câu trả lời đã bị hủy để chờ người dùng nói tiếp. Nếu STT không chốt thêm câu nào thì trả lời lại, để không im lặng mãi.
+    _resumeLater() {
+      clearTimeout(this.resumeTimer);
+      const last = this.history[this.history.length - 1];
+      if (this.mode !== "listening" || (last && last.role !== "user")) return;
+      this.resumeTimer = setTimeout(() => {
+        log(`Không nghe thêm gì sau ${this.resumeMs} ms, trả lời lại`);
+        this.dbg.pending = "";
+        this._turn();
+      }, this.resumeMs);
     }
     _committed(text) {
       text = text.trim();
       const speaking = this.mode === "speaking";
       const echo = speaking ? isEcho(text, this.said) : performance.now() - this.quietAt < 1500 && isEcho(text, this.said, 4);
       const last = this.history[this.history.length - 1];
+      log(`Chốt câu (${this.mode}): "${text}"`);
+      this.dbg.pending = ""; this.dbg.loud = 0; this._touch();
       if (!words(text).length || echo || (speaking && isFiller(text))) {
+        log("→ Bỏ qua câu này:", !words(text).length ? "không có chữ" : echo ? `coi là tiếng vọng từ loa, AI vừa nói: "${this.said.trim()}"` : "coi là tiếng đệm khi AI đang nói");
         // Tiếng ồn đã làm dừng câu trả lời đang chuẩn bị: trả lời lại.
         if (this.mode === "listening" && (!last || last.role === "user")) this._turn();
         return;
       }
       this._cut();
+      this.heard = text;
       if (last && last.role === "user") last.text += " " + text;
       else this.history.push({ role: "user", text });
       this.on.message("user", text);
@@ -120,8 +174,10 @@
     }
 
     // ---------- Trả lời ----------
-    _mode(m) { if (this.mode !== m) { if (this.mode === "speaking") this.quietAt = performance.now(); this.mode = m; this.on.mode(m); } }
-    _cut() {
+    _mode(m) { if (this.mode !== m) { if (this.mode === "speaking") this.quietAt = performance.now(); log(`Trạng thái: ${this.mode} → ${m}`); this._touch(); this.mode = m; this.on.mode(m); } }
+    _cut(why) {
+      if (why) log(`Dừng lượt #${this.turnId}:`, why);
+      clearTimeout(this.resumeTimer);
       this.turnId++;
       if (this.turnAbort) { this.turnAbort.abort(); this.turnAbort = null; }
       for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} }
@@ -137,8 +193,11 @@
       this.said = "";
       this._mode("thinking");
       let error = "";
+      const t0 = performance.now(), ms = () => Math.round(performance.now() - t0) + " ms";
+      log(`Lượt #${id}: gửi máy chủ${retry ? " (thử lại)" : ""}, ${this.history.length} tin trong lịch sử`);
       try {
         const r = await this.post("/api/voice-turn", { history: this.history }, abort.signal);
+        log(`Lượt #${id}: máy chủ nhận, HTTP ${r.status} sau ${ms()}`);
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || "");
         const reader = r.body.getReader(), dec = new TextDecoder();
         let buf = "", finished = false;
@@ -152,21 +211,23 @@
             if (d.type === "sentence") {
               const audio = await this.ctx.decodeAudioData(unb64(d.audio));
               if (!live()) return;
+              log(`Lượt #${id}: có âm thanh sau ${ms()}: "${d.text}"`);
               this._play(audio, d.text, turn, live, settle);
             } else if (d.type === "error") throw new Error(d.message);
             else if (d.type === "done") finished = true;
           }
         }
         if (!finished) throw new Error("");
+        log(`Lượt #${id}: nhận đủ sau ${ms()}`);
         this.failures = 0;
       } catch (e) {
         if (!live()) return;
         error = e.message || " ";
+        warn(`Lượt #${id}: lỗi sau ${ms()}:`, e.message || "luồng trả lời bị đứt giữa chừng", turn.played || turn.left ? "(đã phát một phần, phần còn lại bị mất)" : "");
       }
       if (!live()) return;
       turn.done = true;
       if (error && !turn.played && !turn.left) {
-        console.warn("[Turn]", error);
         if (!retry) return void this._turn(true);
         return this._fail(error.trim());
       }

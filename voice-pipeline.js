@@ -19,7 +19,8 @@ const VOICES = {
   en: process.env.ELEVEN_VOICE_EN || "EXAVITQu4vr4xnSDxMaL", // Sarah (giọng mặc định của ElevenLabs)
 };
 
-// Lưu ý: eleven_v4_turbo không chạy qua API TTS thường, nên mặc định dùng Flash v2.5 (có tiếng Việt).
+// Flash v2.5 nhanh nhưng hay đọc sai dấu tiếng Việt ("ê ẩm" thành "ê ấm"), có câu còn đọc lặp hơn 10 giây.
+// Muốn đọc đúng hơn, chậm hơn 0,5 đến 1 giây: đặt ELEVEN_TTS_MODEL=eleven_v4_turbo trong .env.
 const TTS_MODEL = process.env.ELEVEN_TTS_MODEL || "eleven_flash_v2_5";
 const STT_MODEL = process.env.ELEVEN_STT_MODEL || "scribe_v3_live";
 const MAX_SECONDS = Number(process.env.VOICE_MAX_SECONDS || 600);
@@ -54,13 +55,14 @@ async function eleven(path, { body, method = body ? "POST" : "GET", signal } = {
 
 let voiceCache = { at: 0, list: null };
 async function accountVoices() {
-  if (voiceCache.list && Date.now() - voiceCache.at < 5 * 60_000) return voiceCache.list;
+  if (voiceCache.at && Date.now() - voiceCache.at < 5 * 60_000) return voiceCache.list;
   try {
     const d = await (await eleven("/v1/voices")).json();
     voiceCache = { at: Date.now(), list: d.voices || [] };
     return voiceCache.list;
   } catch (e) {
     console.warn("[ElevenLabs] Không đọc được danh sách giọng (API key cần quyền Voices: Read):", e.message);
+    voiceCache = { at: Date.now(), list: null }; // nhớ cả khi lỗi, để không hỏi lại ở mỗi lượt nói
     return null;
   }
 }
@@ -154,6 +156,9 @@ function sentenceSplitter(minChars = 12) {
 // Bỏ ký hiệu mà TTS có thể đọc thành tiếng.
 const speakable = (s) => s.replace(/[*_#`~]/g, "").replace(/\s+/g, " ").trim();
 
+// Ghi lời của người dùng và AI vào log. Mặc định tắt vì đây là chuyện riêng tư (sức khỏe, gia đình).
+const logging = { text: false };
+
 // ---------- Một lượt trả lời ----------
 // emit nhận lần lượt: {type:"sentence", text, audio(base64 mp3)}… rồi {type:"done"} hoặc {type:"error", message}.
 async function runTurn({ lang, region, brain, personaName, userName, address, history, signal, emit }, deps = {}) {
@@ -164,6 +169,10 @@ async function runTurn({ lang, region, brain, personaName, userName, address, hi
   const sig = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
   const who = { lang, personaName, userName, address };
 
+  // Log chẩn đoán. Nội dung trò chuyện chỉ được ghi khi logging.text bật (xem server.js).
+  const t0 = Date.now(), tag = `[Voice ${Math.random().toString(36).slice(2, 6)}]`;
+  const log = (m) => console.log(`${tag} +${Date.now() - t0}ms ${m}`);
+
   const jobs = [];
   let order = Promise.resolve(), failed = null, spoken = "";
   const add = (raw) => {
@@ -173,16 +182,22 @@ async function runTurn({ lang, region, brain, personaName, userName, address, hi
     spoken += (spoken ? " " : "") + text;
     // Chuẩn bị trước tối đa 2 câu cùng lúc (gói nhỏ của ElevenLabs giới hạn số yêu cầu song song).
     const gate = jobs.length >= 2 ? jobs[jobs.length - 2] : null;
+    const n = jobs.length + 1;
     const job = (async () => {
       if (gate) await gate;
       sig.throwIfAborted();
-      return say((await voice).voiceId, text, { lang, previousText, signal: sig });
+      const { voiceId } = await voice, t = Date.now();
+      const audio = await say(voiceId, text, { lang, previousText, signal: sig });
+      log(`TTS câu ${n}: ${text.length} ký tự, ${audio.length} byte, mất ${Date.now() - t}ms`);
+      return audio;
     })();
     jobs.push(job);
     job.catch(() => {});
     order = order.then(async () => {
       const audio = await job;
-      if (!sig.aborted) emit({ type: "sentence", text, audio: audio.toString("base64") });
+      if (sig.aborted) return;
+      emit({ type: "sentence", text, audio: audio.toString("base64") });
+      if (logging.text) log(`AI câu ${n}: "${text}"`);
     }).catch((e) => { if (!failed) { failed = e; stop.abort(); } });
   };
 
@@ -190,15 +205,21 @@ async function runTurn({ lang, region, brain, personaName, userName, address, hi
   voice.catch(() => {});
   try {
     const messages = toClaudeMessages(history);
+    log(messages.length ? `Bắt đầu: ${LLMS[brain] || LLMS.fast}, ${messages.length} tin, câu cuối (${messages.at(-1).role}) ${messages.at(-1).content.length} ký tự` : "Bắt đầu: lời chào");
+    if (logging.text && messages.length) log(`NGƯỜI DÙNG: "${messages.at(-1).content}"`);
     if (!messages.length) {
       add(firstMessage(who));
     } else {
       const split = sentenceSplitter();
       const stream = open({ model: LLMS[brain] || LLMS.fast, system: buildSystemPrompt({ ...who, region }), messages, signal: sig });
+      let first = true;
       for await (const ev of stream) {
-        if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") split.push(ev.delta.text).forEach(add);
+        if (ev.type !== "content_block_delta" || ev.delta.type !== "text_delta") continue;
+        if (first) { first = false; log("Claude bắt đầu trả lời"); }
+        split.push(ev.delta.text).forEach(add);
       }
       const final = await stream.finalMessage();
+      log(`Claude xong (stop_reason=${final.stop_reason})`);
       split.flush().forEach(add);
       if (!jobs.length) {
         console.warn(`[Claude] Không có lời đáp (stop_reason=${final.stop_reason})`);
@@ -209,11 +230,12 @@ async function runTurn({ lang, region, brain, personaName, userName, address, hi
     await order;
     if (failed) throw failed;
     emit({ type: "done" });
+    log(`Hoàn tất, ${jobs.length} câu`);
   } catch (e) {
     const err = failed || e;
     stop.abort();
-    if (signal && signal.aborted) return; // người dùng đã ngắt lời hoặc rời trang
-    console.error("[Voice]", err.message);
+    if (signal && signal.aborted) return log("Trình duyệt đã hủy lượt này (ngắt lời hoặc rời trang)"); // người dùng đã ngắt lời hoặc rời trang
+    console.error(`${tag} +${Date.now() - t0}ms LỖI:`, err.message);
     emit({ type: "error", message: friendlyError(err, lang) });
   }
 }
@@ -282,4 +304,4 @@ function probeStt(url) {
   });
 }
 
-module.exports = { elevenKey, claudeKey, sttUrl, resolveVoice, runTurn, diagnose, friendlyError, sentenceSplitter, toClaudeMessages, LLMS, MAX_SECONDS };
+module.exports = { elevenKey, claudeKey, sttUrl, resolveVoice, logging, runTurn, diagnose, friendlyError, sentenceSplitter, toClaudeMessages, LLMS, MAX_SECONDS };

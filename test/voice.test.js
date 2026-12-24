@@ -147,6 +147,58 @@ test("nhận ra tiếng vọng từ loa, không nhầm với lời người dùn
   assert.ok(!isFiller("Thôi"));
 });
 
+// Cuộc gọi giả: máy chủ không bao giờ trả lời, chỉ đếm số lượt được gửi.
+function fakeCall() {
+  const { VoiceCall } = require("../public/voice-call.js");
+  const sent = [], noop = () => {};
+  const post = (_, body, signal) => { sent.push(JSON.parse(JSON.stringify(body.history))); return new Promise((_, no) => signal.addEventListener("abort", () => no(new Error("abort")))); };
+  const c = new VoiceCall({ ctx: { state: "running", currentTime: 0, close: async () => {} }, stream: { getTracks: () => [] }, session: {}, post, on: { mode: noop, message: noop, level: noop, latency: noop, fail: noop } });
+  c.resumeMs = 40;
+  return { c, sent };
+}
+const wait = (n) => new Promise((r) => setTimeout(r, n));
+
+test("AI đang nghĩ mà STT nghe thêm chữ rồi không chốt câu: tự trả lời lại, không im lặng mãi", async () => {
+  const { c, sent } = fakeCall();
+  c._committed("Tôi bị đau đầu");
+  c._partial("ừm");
+  assert.equal(c.mode, "listening");
+  await wait(100);
+  assert.equal(sent.length, 2);
+  assert.equal(c.mode, "thinking");
+  c.stop();
+});
+
+test("người dùng nói tiếp thật: chờ hết câu, trả lời gộp đúng một lần", async () => {
+  const { c, sent } = fakeCall();
+  c._committed("Tôi bị đau đầu");
+  for (const s of ["và", "và tay", "và tay chân", "và tay chân ê ẩm"]) { c._partial(s); await wait(20); }
+  assert.equal(sent.length, 1);
+  c._committed("và tay chân ê ẩm");
+  await wait(100);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], [{ role: "user", text: "Tôi bị đau đầu và tay chân ê ẩm" }]);
+  c.stop();
+});
+
+test("STT gửi lại chữ của câu vừa chốt thì không hủy câu trả lời", () => {
+  const { c, sent } = fakeCall();
+  c._committed("Tôi bị đau đầu.");
+  c._partial("tôi bị đau đầu");
+  assert.equal(c.mode, "thinking");
+  assert.equal(sent.length, 1);
+  c.stop();
+});
+
+test("kết thúc cuộc gọi thì không tự trả lời lại nữa", async () => {
+  const { c, sent } = fakeCall();
+  c._committed("Tôi bị đau đầu");
+  c._partial("ừm");
+  c.stop();
+  await wait(100);
+  assert.equal(sent.length, 1);
+});
+
 test("lời dặn có giờ Việt Nam dù máy chủ chạy giờ quốc tế", () => {
   const { vietnamNow, buildSystemPrompt } = require("../prompts.js");
   assert.equal(vietnamNow(new Date("2026-12-24T00:07:00Z")), "7 giờ 5 phút sáng, thứ năm, ngày 24 tháng 12 năm 2026");
