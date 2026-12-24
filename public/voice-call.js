@@ -219,7 +219,7 @@
         log(`Lượt #${id}: máy chủ nhận, HTTP ${r.status} sau ${ms()}`);
         if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || "");
         const reader = r.body.getReader(), dec = new TextDecoder();
-        let buf = "", finished = false;
+        let buf = "", finished = false, sentence = null;
         while (!finished) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -227,12 +227,13 @@
           let nl;
           while ((nl = buf.indexOf("\n")) >= 0) {
             const d = JSON.parse(buf.slice(0, nl)); buf = buf.slice(nl + 1);
+            if (!live()) return;
             if (d.type === "sentence") {
-              const audio = await this.ctx.decodeAudioData(unb64(d.audio));
-              if (!live()) return;
               log(`Lượt #${id}: có âm thanh sau ${ms()}: "${d.text}"`);
-              this._play(audio, d.text, turn, live, settle);
-            } else if (d.type === "error") throw new Error(d.message);
+              sentence = { text: d.text, rate: d.rate, begun: false };
+              this._play(d.audio, sentence, turn, live, settle);
+            } else if (d.type === "audio") this._play(d.audio, sentence, turn, live, settle);
+            else if (d.type === "error") throw new Error(d.message);
             else if (d.type === "done") finished = true;
           }
         }
@@ -252,15 +253,25 @@
       }
       settle();
     }
-    _play(audio, text, turn, live, settle) {
+    // Phát một mẩu âm thanh nối ngay sau mẩu trước. Mẩu đầu tiên chờ thêm 0,1 giây để mạng chập chờn không làm ngắt tiếng.
+    _play(audio, sentence, turn, live, settle) {
+      const bytes = unb64(audio), pcm = new Int16Array(bytes, 0, bytes.byteLength >> 1);
+      if (!pcm.length) return;
+      const buffer = this.ctx.createBuffer(1, pcm.length, sentence.rate), out = buffer.getChannelData(0);
+      for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 32768;
       const src = this.ctx.createBufferSource();
-      src.buffer = audio; src.connect(this.out);
-      const at = Math.max(this.ctx.currentTime + 0.02, this.nextTime);
-      this.nextTime = at + audio.duration + 0.08;
+      src.buffer = buffer; src.connect(this.out);
+      const now = this.ctx.currentTime, next = this.nextTime + (sentence.begun || !this.nextTime ? 0 : 0.08); // nghỉ một chút giữa hai câu
+      if (sentence.begun && next < now) log(`Mạng chậm, tiếng bị ngắt ${Math.round((now - next) * 1000)} ms`);
+      const at = next > now ? next : now + 0.1;
+      this.nextTime = at + buffer.duration;
       this.sources.add(src); turn.left++;
-      this.said += " " + text;
       src.onended = () => { this.sources.delete(src); turn.left--; settle(); };
       src.start(at);
+      if (sentence.begun) return;
+      sentence.begun = true;
+      const { text } = sentence;
+      this.said += " " + text;
       // Chỉ ghi vào lịch sử những câu đã thật sự phát ra, để Claude biết đúng người dùng đã nghe tới đâu.
       setTimeout(() => {
         if (!live()) return;

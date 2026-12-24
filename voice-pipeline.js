@@ -19,9 +19,11 @@ const VOICES = {
   en: process.env.ELEVEN_VOICE_EN || "EXAVITQu4vr4xnSDxMaL", // Sarah (giọng mặc định của ElevenLabs)
 };
 
-// Flash v2.5 nhanh nhưng hay đọc sai dấu tiếng Việt ("ê ẩm" thành "ê ấm"), có câu còn đọc lặp hơn 10 giây.
-// Muốn đọc đúng hơn, chậm hơn 0,5 đến 1 giây: đặt ELEVEN_TTS_MODEL=eleven_v4_turbo trong .env.
-const TTS_MODEL = process.env.ELEVEN_TTS_MODEL || "eleven_flash_v2_5";
+// Flash v2.5 (eleven_flash_v2_5) tạo giọng nhanh hơn nhưng hay đọc sai dấu tiếng Việt ("ê ẩm" thành "ê ấm"), có câu còn đọc lặp hơn 10 giây.
+const TTS_MODEL = process.env.ELEVEN_TTS_MODEL || "eleven_v4_turbo";
+// PCM 16 bit, một kênh: trình duyệt phát được từng mẩu nhỏ, không phải chờ đủ cả câu như mp3.
+const TTS_RATE = 24000;
+const AUDIO_BLOCK = TTS_RATE * 2 / 10; // gửi mỗi mẩu ít nhất 100 ms
 const STT_MODEL = process.env.ELEVEN_STT_MODEL || "scribe_v3_live";
 const MAX_SECONDS = Number(process.env.VOICE_MAX_SECONDS || 600);
 const MAX_HISTORY = 60; // số lượt gần nhất gửi cho Claude
@@ -78,12 +80,26 @@ async function resolveVoice(lang, region) {
   return { voiceId: pick.voice_id, fallback: true };
 }
 
-async function speak(voiceId, text, { lang, previousText, signal } = {}) {
-  const r = await eleven(`/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=mp3_44100_64`, {
+// Đọc một câu, trả dần từng mẩu âm thanh ngay khi ElevenLabs tạo ra.
+async function* speakStream(voiceId, text, { lang, previousText, signal } = {}) {
+  const r = await eleven(`/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=pcm_${TTS_RATE}`, {
     signal,
     body: { text, model_id: TTS_MODEL, language_code: lang, ...(previousText ? { previous_text: previousText } : {}) },
   });
-  return Buffer.from(await r.arrayBuffer());
+  let rest = Buffer.alloc(0);
+  for await (const chunk of r.body) {
+    rest = Buffer.concat([rest, chunk]);
+    if (rest.length < AUDIO_BLOCK) continue;
+    const even = rest.length & ~1; // không cắt đôi một mẫu 16 bit
+    yield rest.subarray(0, even);
+    rest = rest.subarray(even);
+  }
+  if (rest.length) yield rest;
+}
+async function speak(voiceId, text, opts) {
+  const parts = [];
+  for await (const p of speakStream(voiceId, text, opts)) parts.push(p);
+  return Buffer.concat(parts);
 }
 
 // Lần đầu dùng một giọng, ElevenLabs có thể mất hơn 10 giây; các lần sau dưới 1 giây.
@@ -181,9 +197,9 @@ const speakable = (s) => s.replace(/[*_#`~]/g, "").replace(/\s+/g, " ").trim();
 const logging = { text: false };
 
 // ---------- Một lượt trả lời ----------
-// emit nhận lần lượt: {type:"sentence", text, audio(base64 mp3)}… rồi {type:"done"} hoặc {type:"error", message}.
+// emit nhận lần lượt: {type:"sentence", text, rate, audio(base64 PCM)}, các mẩu tiếp theo của câu đó {type:"audio", audio}… rồi {type:"done"} hoặc {type:"error", message}.
 async function runTurn({ lang, region, brain, personaName, userName, address, history, signal, emit }, deps = {}) {
-  const say = deps.speak || speak;
+  const say = deps.speak || speakStream;
   const open = deps.openClaude || openClaude;
   const voiceOf = deps.resolveVoice || resolveVoice;
   const stop = new AbortController(); // dừng cả Claude lẫn TTS khi có lỗi hoặc người dùng ngắt lời
@@ -204,20 +220,34 @@ async function runTurn({ lang, region, brain, personaName, userName, address, hi
     // Chuẩn bị trước tối đa 2 câu cùng lúc (gói nhỏ của ElevenLabs giới hạn số yêu cầu song song).
     const gate = jobs.length >= 2 ? jobs[jobs.length - 2] : null;
     const n = jobs.length + 1;
+    const queue = []; // các mẩu đã nhận, chờ tới lượt câu này được gửi
+    let wake = () => {}, ended = false;
     const job = (async () => {
       if (gate) await gate;
       sig.throwIfAborted();
       const { voiceId } = await voice, t = Date.now();
-      const audio = await say(voiceId, text, { lang, previousText, signal: sig });
-      log(`TTS câu ${n}: ${text.length} ký tự, ${audio.length} byte, mất ${Date.now() - t}ms`);
-      return audio;
-    })();
+      let first = 0, bytes = 0;
+      for await (const part of say(voiceId, text, { lang, previousText, signal: sig })) {
+        first = first || Date.now() - t; bytes += part.length;
+        queue.push(part); wake();
+      }
+      log(`TTS câu ${n}: ${text.length} ký tự, tiếng đầu sau ${first}ms, xong sau ${Date.now() - t}ms, dài ${(bytes / 2 / TTS_RATE).toFixed(1)} giây`);
+    })().finally(() => { ended = true; wake(); });
     jobs.push(job);
     job.catch(() => {});
     order = order.then(async () => {
-      const audio = await job;
+      let begun = false;
+      while (true) {
+        while (queue.length && !sig.aborted) {
+          const audio = queue.shift().toString("base64");
+          emit(begun ? { type: "audio", audio } : { type: "sentence", text, rate: TTS_RATE, audio });
+          begun = true;
+        }
+        if (ended || sig.aborted) break;
+        await new Promise((r) => { wake = r; });
+      }
+      await job; // báo lỗi nếu TTS hỏng giữa chừng
       if (sig.aborted) return;
-      emit({ type: "sentence", text, audio: audio.toString("base64") });
       if (logging.text) log(`AI câu ${n}: "${text}"`);
     }).catch((e) => { if (!failed) { failed = e; stop.abort(); } });
   };

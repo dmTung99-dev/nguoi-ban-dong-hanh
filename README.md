@@ -98,9 +98,9 @@ Mở đường dẫn này trên điện thoại hoặc máy tính bảng của �
 
 Trang `/voice` (ví dụ `https://nguoi-ban-dong-hanh.netlify.app/voice?code=...`) là bản demo chỉ có giọng. ElevenLabs lo nghe (Speech to Text) và đọc (Text to Speech), còn Claude của Anthropic trả lời, gọi thẳng bằng API key của bạn. Không dùng ElevenLabs Agents.
 
-- Giọng ElevenLabs theo miền Bắc / Trung / Nam, mô hình giọng Flash v2.5.
+- Giọng ElevenLabs theo miền Bắc / Trung / Nam, mô hình giọng Eleven v4 Turbo.
 - Bộ não chọn được: Claude Haiku 5.5 (nhanh) hoặc Claude Sonnet 5.5.
-- Đọc ngay từng câu khi Claude viết xong câu đó; người dùng có thể ngắt lời AI.
+- Đọc ngay từng câu khi Claude viết xong câu đó, vừa nhận âm thanh vừa phát; người dùng có thể ngắt lời AI.
 - Có đồng hồ đo độ trễ: từ lúc người dùng ngừng nói đến khi nghe AI trả lời.
 
 Cách bật:

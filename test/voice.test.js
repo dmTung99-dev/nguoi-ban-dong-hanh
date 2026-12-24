@@ -14,6 +14,11 @@ const fake = http.createServer((req, res) => {
       if (state.ttsFail) return json(401, { detail: state.ttsFail });
       const { text } = JSON.parse(b);
       state.tts.push(text);
+      if (state.ttsParts) return void (async () => {
+        res.writeHead(200);
+        for (const p of state.ttsParts) { if (p === "HONG") return res.destroy(); res.write(p); await new Promise((r) => setTimeout(r, 60)); }
+        res.end();
+      })();
       // Câu đầu trả về chậm hơn để kiểm tra thứ tự.
       return setTimeout(() => { res.writeHead(200); res.end("mp3:" + text); }, state.tts.length === 1 ? 120 : 5);
     }
@@ -46,7 +51,7 @@ test.before(async () => {
   base = `http://localhost:${server.address().port}`;
 });
 test.after(() => { for (const s of [server, fake]) { s.closeAllConnections(); s.close(); } });
-test.beforeEach(() => { state.tts = []; state.claude = []; state.ttsFail = null; state.slow = false; state.reply = ["Dạ, cháu nghe ", "đây ạ. Hôm nay bác ", "ăn cơm chưa ạ?"]; });
+test.beforeEach(() => { state.tts = []; state.claude = []; state.ttsFail = null; state.ttsParts = null; state.slow = false; state.reply = ["Dạ, cháu nghe ", "đây ạ. Hôm nay bác ", "ăn cơm chưa ạ?"]; });
 
 const post = (path, body, headers = { "X-Access-Code": "abc" }, signal) => fetch(base + path, { method: "POST", headers, body: JSON.stringify(body), signal });
 const lines = async (r) => (await r.text()).trim().split("\n").map((l) => JSON.parse(l));
@@ -97,6 +102,7 @@ test("trả lời theo đúng thứ tự câu dù TTS câu đầu chậm hơn", 
   const l = await lines(await post("/api/voice-turn", { lang: "vi", history: hello }));
   assert.deepEqual(said(l), ["Dạ, cháu nghe đây ạ.", "Hôm nay bác ăn cơm chưa ạ?"]);
   assert.equal(Buffer.from(l[0].audio, "base64").toString(), "mp3:Dạ, cháu nghe đây ạ.");
+  assert.equal(l[0].rate, 24000);
   const { body } = state.claude[0];
   assert.equal(body.model, "claude-haiku-5-5");
   assert.equal(body.messages[0].role, "user");
@@ -232,4 +238,45 @@ test("lời dặn có giờ Việt Nam dù máy chủ chạy giờ quốc tế",
   assert.equal(vietnamNow(new Date("2026-12-24T00:07:00Z")), "7 giờ 5 phút sáng, thứ năm, ngày 24 tháng 12 năm 2026");
   assert.match(vietnamNow(new Date("2026-12-24T17:00:00Z")), /^12 giờ khuya, thứ sáu, ngày 25/);
   assert.match(buildSystemPrompt({ lang: "vi", personaName: "Mai", address: "bác", region: "nam" }), /Bây giờ ở Việt Nam là \d+ giờ/);
+});
+
+test("vừa nhận vừa phát: gửi từng mẩu ngay, không cắt đôi mẫu 16 bit, giữ thứ tự câu", async () => {
+  state.ttsParts = [Buffer.alloc(4801, 1), Buffer.alloc(4801, 2), Buffer.alloc(10, 3)];
+  const r = await post("/api/voice-turn", { history: hello });
+  const reader = r.body.getReader(), t0 = Date.now(), first = Buffer.from((await reader.read()).value).toString();
+  assert.match(first, /"type":"sentence"/);
+  let all = first;
+  for (let x; !(x = await reader.read()).done;) all += Buffer.from(x.value).toString();
+  assert.ok(Date.now() - t0 >= 60, "mẩu đầu phải tới trước khi câu xong");
+  const l = all.trim().split("\n").map((x) => JSON.parse(x));
+  assert.equal(l.map((x) => x.type).join(" "), "sentence audio audio sentence audio audio done");
+  const parts = l.slice(0, 3).map((x) => Buffer.from(x.audio, "base64"));
+  assert.ok(parts.every((p) => p.length % 2 === 0));
+  assert.deepEqual(Buffer.concat(parts), Buffer.concat(state.ttsParts));
+});
+
+test("TTS hỏng giữa câu: báo lỗi, không treo", async () => {
+  state.ttsParts = [Buffer.alloc(4800), "HONG"];
+  assert.equal((await lines(await post("/api/voice-turn", { history: hello }))).at(-1).type, "error");
+});
+
+test("trình duyệt phát các mẩu nối liền nhau, mỗi câu chỉ ghi chữ một lần", async () => {
+  const { VoiceCall } = require("../public/voice-call.js");
+  const started = [], said = [], noop = () => {};
+  const ctx = {
+    state: "running", currentTime: 0, close: async () => {},
+    createBuffer: (_, n, rate) => ({ duration: n / rate, getChannelData: () => new Float32Array(n) }),
+    createBufferSource: () => { const s = { connect: noop, start(at) { started.push([at, s.buffer.duration]); s.done = () => s.onended(); srcs.push(s); }, stop: noop }; return s; },
+  };
+  const srcs = [], audio = Buffer.alloc(4800).toString("base64");
+  const body = [{ type: "sentence", text: "Một.", rate: 24000, audio }, { type: "audio", audio }, { type: "sentence", text: "Hai.", rate: 24000, audio }, { type: "done" }].map((x) => JSON.stringify(x)).join("\n") + "\n";
+  const c = new VoiceCall({ ctx, stream: { getTracks: () => [] }, session: {}, post: async () => new Response(body), on: { mode: noop, message: (r, t) => said.push(t), level: noop, latency: noop, fail: noop } });
+  await c._turn();
+  await wait(450);
+  assert.deepEqual(started.map(([a]) => +a.toFixed(2)), [0.1, 0.2, 0.38]);
+  assert.deepEqual(said, ["Một.", "Hai."]);
+  assert.equal(c.history[0].text, "Một. Hai.");
+  assert.equal(c.mode, "speaking");
+  srcs.forEach((s) => s.done());
+  assert.equal(c.mode, "listening");
 });
