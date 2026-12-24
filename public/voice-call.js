@@ -30,7 +30,7 @@
   const GATE_HOLD = 6; // giữ mở thêm 6 khung (600 ms) để không cắt cụt cuối câu
 
   class VoiceCall {
-    // post(path, extraBody, signal) → Response.  on: { ready, mode, message, latency, level, fail }
+    // post(path, extraBody, signal) → Response.  on: { ready, mode, message, latency, level, caption, fail }
     // noise: "medium" | "strong" (bỏ trống thì không lọc)
     constructor({ ctx, stream, session, post, on, noise }) {
       Object.assign(this, { ctx, stream, session, post, on });
@@ -158,6 +158,7 @@
       if (this.mode === "speaking") {
         if (words(text).length >= 2 && !isFiller(text) && !isEcho(text, this.said)) this._cut("người dùng ngắt lời AI"); // ngắt lời AI
       } else if (this.mode === "thinking") this._cut("có thêm chữ khi AI đang nghĩ, chờ STT chốt câu"); // người dùng nói tiếp: chờ nói xong rồi trả lời gộp
+      if (this.mode === "listening" && this.on.caption) this.on.caption(text); // chữ đang nghe, hiện ngay trên màn hình
       this._resumeLater();
     }
     // Câu trả lời đã bị hủy để chờ người dùng nói tiếp. Nếu STT không chốt thêm câu nào thì trả lời lại, để không im lặng mãi.
@@ -180,6 +181,7 @@
       this.dbg.pending = ""; this.dbg.loud = this.dbg.soft = 0; this._touch();
       if (!words(text).length || echo || (speaking && isFiller(text))) {
         log("→ Bỏ qua câu này:", !words(text).length ? "không có chữ" : echo ? `coi là tiếng vọng từ loa, AI vừa nói: "${this.said.trim()}"` : "coi là tiếng đệm khi AI đang nói");
+        if (this.mode === "listening" && this.on.caption) this.on.caption("");
         // Tiếng ồn đã làm dừng câu trả lời đang chuẩn bị: trả lời lại.
         if (this.mode === "listening" && (!last || last.role === "user")) this._turn();
         return;

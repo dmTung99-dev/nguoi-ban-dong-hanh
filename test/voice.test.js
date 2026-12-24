@@ -240,6 +240,19 @@ test("lời dặn có giờ Việt Nam dù máy chủ chạy giờ quốc tế",
   assert.match(buildSystemPrompt({ lang: "vi", personaName: "Mai", address: "bác", region: "nam" }), /Bây giờ ở Việt Nam là \d+ giờ/);
 });
 
+test("hiện chữ đang nghe ngay trên màn hình, bỏ qua tiếng vọng khi AI đang nói", () => {
+  const { c } = fakeCall();
+  const shown = [];
+  c.on.caption = (t) => shown.push(t);
+  c._partial("hôm nay");
+  c._partial("hôm nay bác vui");
+  c.history.push({ role: "assistant", text: "x" });
+  c.said = "Bác ăn cơm chưa ạ"; c.mode = "speaking";
+  c._partial("bác ăn cơm");
+  assert.deepEqual(shown, ["hôm nay", "hôm nay bác vui"]);
+  c.stop();
+});
+
 test("vừa nhận vừa phát: gửi từng mẩu ngay, không cắt đôi mẫu 16 bit, giữ thứ tự câu", async () => {
   state.ttsParts = [Buffer.alloc(4801, 1), Buffer.alloc(4801, 2), Buffer.alloc(10, 3)];
   const r = await post("/api/voice-turn", { history: hello });

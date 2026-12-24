@@ -95,6 +95,8 @@
     font-size: 1.1rem; font-weight: 600; box-shadow: 0 4px 16px rgba(0,0,0,0.12);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  /* Lời đang nghe hoặc đang nói. Dài quá thì cuộn để luôn thấy phần mới nhất. */
+  .caption { position: absolute; left: 50%; bottom: 4.6rem; transform: translateX(-50%); width: max-content; max-width: min(38rem, calc(100% - 2rem)); max-height: calc(4.5em + 1.2rem); box-sizing: border-box; padding: 0 1.1rem; border: solid #fff; border-width: 0.6rem 0; border-radius: 1rem; background: #fff; color: var(--ink); box-shadow: 0 4px 16px rgba(0,0,0,0.12); overflow: hidden; text-align: center; font-size: 1.15rem; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
   .dot { width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--muted); flex: none; }
   .stage[data-state="listening"] .dot { background: #2E9E5B; }
   .stage[data-state="speaking"] .dot { background: var(--accent); }
@@ -242,6 +244,7 @@
         <div class="timer" id="timer" aria-label="Thời gian trò chuyện">00:00</div>
         <div class="orb-wrap" aria-hidden="true"><div class="orb-halo" id="halo"></div><div class="orb" id="orb"></div></div>
         <div class="status-pill" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="status-text">Đang kết nối…</span></div>
+        <div class="caption hidden" id="caption" aria-hidden="true"></div>
       </div>
 
       <div class="latency" aria-live="off">
@@ -411,6 +414,12 @@
     $("stage").dataset.state = state;
     $("status-text").textContent = text;
   }
+  function setCaption(text) {
+    const c = $("caption");
+    c.textContent = text;
+    c.classList.toggle("hidden", !text);
+    c.scrollTop = c.scrollHeight;
+  }
   function refreshStatus() {
     if (!conv) return;
     if (muted) return setState("muted", t().muted);
@@ -477,6 +486,7 @@
     $("timer").textContent = "00:00";
     $("brain-badge").textContent = getBrain() === "smart" ? "Claude Sonnet 5.5" : "Claude Haiku 5.5";
     show("call");
+    setCaption("");
     setState("connecting", t().micAsk);
 
     // Tạo AudioContext ngay trong lúc bấm nút, nếu không iPhone sẽ chặn tiếng.
@@ -520,8 +530,9 @@
             $("btn-mic").disabled = false;
             refreshStatus();
           },
-          mode(m) { mode = m; if (startAt) refreshStatus(); },
-          message: addMsg,
+          mode(m) { mode = m; if (m === "listening") setCaption(""); if (startAt) refreshStatus(); },
+          message(role, text) { addMsg(role, text); setCaption(text); },
+          caption: setCaption,
           latency(ms) { if (ms > 80 && ms < 15000) { lat.list.push(ms); renderLatency(); } },
           level(db) { micDb = db; },
           fail(message) { cleanup(); showEnd(t().lostTitle, (message ? message + " " : "") + t().lostText); },
