@@ -206,6 +206,27 @@ test("STT gửi lại chữ của câu vừa chốt thì không hủy câu trả
   c.stop();
 });
 
+test("đo độ trễ: tính cả đoạn nói nhỏ, bỏ tiếng ồn sau câu, tách từng khâu, không giữ số cũ", (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const { c } = fakeCall(), got = [];
+  c.on.latency = (d) => got.push(d); c.gateDb = -52;
+  const mic = (at, db) => { now = at; c._mic({ pcm: new Int16Array([1]).buffer, db }); };
+  mic(1000, -30); mic(2000, -49); // nói nhỏ dần ở cuối câu
+  now = 2300; c._partial("tôi đau đầu");
+  now = 3000; c._committed("Tôi đau đầu.");
+  mic(3500, -40); // tiếng ồn khi đang chờ
+  now = 4500; c._latency({ sentAt: 3000, timing: { claude: 900, tts: 300 } });
+  assert.deepEqual(got[0], { total: 2500, stt: 1000, claude: 900, tts: 300, other: 300 });
+  c._latency({ sentAt: 5000, timing: null });
+  assert.equal(got[1], null);
+  // Tiếng ồn kéo dài sau chữ cuối cùng không được coi là lời nói.
+  mic(6000, -30); now = 6200; c._partial("đỡ rồi"); mic(7000, -45);
+  now = 7100; c._committed("Đỡ rồi."); now = 8200; c._latency({ sentAt: 7100, timing: null });
+  assert.equal(got[2].total, 2000);
+  c.stop();
+});
+
 test("kết thúc cuộc gọi thì không tự trả lời lại nữa", async () => {
   const { c, sent } = fakeCall();
   c._committed("Tôi bị đau đầu");

@@ -258,6 +258,7 @@
           <div class="stat"><b id="lat-min">–</b><span id="lat-l3">Nhanh nhất</span></div>
           <div class="stat"><b id="lat-n">0</b><span id="lat-l4">Số lượt đo</span></div>
         </div>
+        <div class="latency-note" id="lat-parts"></div>
         <div class="bars" id="bars" aria-hidden="true"></div>
       </div>
 
@@ -310,6 +311,7 @@
       errorTitle: "Chưa kết nối được", home: "Về màn hình chính",
       latTitle: "Độ trễ phản hồi", latNote: "Tính từ lúc bạn ngừng nói đến khi nghe AI trả lời",
       l1: "Lượt vừa rồi", l2: "Trung bình", l3: "Nhanh nhất", l4: "Số lượt đo",
+      latParts: (stt, claude, tts, other) => `Chờ chốt câu ${stt} · Claude ${claude} · Giọng đọc ${tts} · Mạng ${other}`,
       summary: (avg, min, n) => `Độ trễ trung bình <b>${avg}</b>, nhanh nhất <b>${min}</b>, qua ${n} lượt.`,
     },
     en: {
@@ -324,6 +326,7 @@
       errorTitle: "Could not connect", home: "Back to start",
       latTitle: "Response latency", latNote: "From when you stop talking until you hear the reply",
       l1: "Last turn", l2: "Average", l3: "Fastest", l4: "Turns measured",
+      latParts: (stt, claude, tts, other) => `End of speech ${stt} · Claude ${claude} · Voice ${tts} · Network ${other}`,
       summary: (avg, min, n) => `Average latency <b>${avg}</b>, fastest <b>${min}</b>, over ${n} turns.`,
     },
   };
@@ -429,15 +432,16 @@
   }
 
   // ---------- Đo độ trễ ----------
-  // Mốc 1: lần cuối micro còn nghe tiếng người dùng. Mốc 2: lúc câu trả lời đầu tiên phát ra loa.
-  const lat = { list: [] };
+  // Mốc 1: lúc người dùng nói xong. Mốc 2: lúc câu trả lời đầu tiên phát ra loa. last = null: lượt này chưa có số hoặc không đo được.
+  const lat = { list: [], last: null };
   function fmt(ms) { return (ms / 1000).toFixed(2).replace(".", lang === "vi" ? "," : ".") + " s"; }
   function renderLatency() {
     const L = lat.list;
     $("lat-n").textContent = L.length;
+    $("lat-parts").textContent = lat.last ? t().latParts(fmt(lat.last.stt), fmt(lat.last.claude), fmt(lat.last.tts), fmt(lat.last.other)) : "";
     if (!L.length) { ["lat-last", "lat-avg", "lat-min"].forEach((id) => ($(id).textContent = "–")); $("bars").innerHTML = ""; return; }
     const avg = L.reduce((a, b) => a + b, 0) / L.length;
-    $("lat-last").textContent = fmt(L[L.length - 1]);
+    $("lat-last").textContent = lat.last ? fmt(lat.last.total) : "–";
     $("lat-avg").textContent = fmt(avg);
     $("lat-min").textContent = fmt(Math.min(...L));
     const max = Math.max(2500, ...L);
@@ -474,7 +478,7 @@
     if (starting || conv) return;
     starting = true; lang = chosenLang; muted = false; mode = "listening"; micDb = -100;
     const no = ++callNo; // đổi số khi người dùng bấm Kết thúc giữa lúc đang kết nối
-    lat.list = []; renderLatency();
+    lat.list = []; lat.last = null; renderLatency();
     document.documentElement.lang = lang;
     $("lat-title").textContent = t().latTitle; $("lat-note").textContent = t().latNote;
     $("lat-l1").textContent = t().l1; $("lat-l2").textContent = t().l2; $("lat-l3").textContent = t().l3; $("lat-l4").textContent = t().l4;
@@ -531,9 +535,9 @@
             refreshStatus();
           },
           mode(m) { mode = m; if (m === "listening") setCaption(""); if (startAt) refreshStatus(); },
-          message(role, text) { addMsg(role, text); setCaption(text); },
+          message(role, text) { if (role === "user") { lat.last = null; renderLatency(); } addMsg(role, text); setCaption(text); },
           caption: setCaption,
-          latency(ms) { if (ms > 80 && ms < 15000) { lat.list.push(ms); renderLatency(); } },
+          latency(d) { lat.last = d; if (d) lat.list.push(d.total); renderLatency(); },
           level(db) { micDb = db; },
           fail(message) { cleanup(); showEnd(t().lostTitle, (message ? message + " " : "") + t().lostText); },
         },

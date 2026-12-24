@@ -197,6 +197,7 @@ const speakable = (s) => s.replace(/[*_#`~]/g, "").replace(/\s+/g, " ").trim();
 const logging = { text: false };
 
 // ---------- Một lượt trả lời ----------
+// Câu đầu tiên kèm timing {claude, tts}: số ms chờ Claude viết xong câu đầu và chờ TTS ra tiếng đầu.
 // emit nhận lần lượt: {type:"sentence", text, rate, audio(base64 PCM)}, các mẩu tiếp theo của câu đó {type:"audio", audio}… rồi {type:"done"} hoặc {type:"error", message}.
 async function runTurn({ lang, region, brain, personaName, userName, address, history, signal, emit }, deps = {}) {
   const say = deps.speak || speakStream;
@@ -219,7 +220,7 @@ async function runTurn({ lang, region, brain, personaName, userName, address, hi
     spoken += (spoken ? " " : "") + text;
     // Chuẩn bị trước tối đa 2 câu cùng lúc (gói nhỏ của ElevenLabs giới hạn số yêu cầu song song).
     const gate = jobs.length >= 2 ? jobs[jobs.length - 2] : null;
-    const n = jobs.length + 1;
+    const n = jobs.length + 1, readyMs = Date.now() - t0;
     const queue = []; // các mẩu đã nhận, chờ tới lượt câu này được gửi
     let wake = () => {}, ended = false;
     const job = (async () => {
@@ -240,7 +241,7 @@ async function runTurn({ lang, region, brain, personaName, userName, address, hi
       while (true) {
         while (queue.length && !sig.aborted) {
           const audio = queue.shift().toString("base64");
-          emit(begun ? { type: "audio", audio } : { type: "sentence", text, rate: TTS_RATE, audio });
+          emit(begun ? { type: "audio", audio } : { type: "sentence", text, rate: TTS_RATE, audio, ...(n === 1 ? { timing: { claude: readyMs, tts: Date.now() - t0 - readyMs } } : {}) });
           begun = true;
         }
         if (ended || sig.aborted) break;
