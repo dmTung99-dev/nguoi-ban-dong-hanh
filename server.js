@@ -414,7 +414,7 @@ async function handleVoiceMetric(req, res) {
   const num = (x) => (m && Number.isFinite(x) && x >= 0 && x < 600_000 ? Math.round(x) : "");
   const [total, stt, resend, claude, tts, other, sends, heard, first, reply, ago] = ["total", "stt", "resend", "claude", "tts", "other", "sends", "heardChars", "firstChars", "replyChars", "ago"].map((k) => num(m && m[k]));
   const eleven = stt === "" || tts === "" ? "" : stt + tts;
-  console.log(`[Cuộc ${v.callId}] Lượt ${v.turn}: ` + (total === "" ? "không đo được" : `${total}ms = ElevenLabs ${eleven} (nghe ${stt}, đọc ${tts}) + Claude ${claude} + mạng và đệm ${other}${sends > 1 ? ` + chờ gửi lại ${resend} (gửi ${sends} lần)` : ""}`) + (heard === "" ? "" : `. Ký tự: nghe ${heard}, trả lời ${reply} (câu đầu ${first})`));
+  console.log(`[Cuộc ${v.callId}] Lượt ${v.turn}: ` + (total === "" ? "không đo được" : `${total}ms = ElevenLabs ${eleven} (nghe ${stt}, đọc ${tts}) + Claude ${claude} + mạng và đệm ${other}${sends > 1 || resend >= 50 ? ` + chờ nghe thêm hoặc gửi lại ${resend} (gửi ${sends} lần)` : ""}`) + (heard === "" ? "" : `. Ký tự: nghe ${heard}, trả lời ${reply} (câu đầu ${first})`));
   const file = process.env.TURN_REPORT_FILE;
   if (file) {
     const d = new Date(Date.now() - (ago || 0)), time = d.toTimeString().slice(0, 8);

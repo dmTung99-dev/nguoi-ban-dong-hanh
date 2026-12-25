@@ -190,20 +190,101 @@ function fakeCall() {
   const sent = [], noop = () => {};
   const post = (_, body, signal) => { sent.push(JSON.parse(JSON.stringify(body.history))); return new Promise((_, no) => signal.addEventListener("abort", () => no(new Error("abort")))); };
   const c = new VoiceCall({ ctx: { state: "running", currentTime: 0, close: async () => {} }, stream: { getTracks: () => [] }, session: {}, post, on: { mode: noop, message: noop, level: noop, latency: noop, fail: noop } });
-  c.resumeMs = 40;
+  c.holdMs = 40;
   return { c, sent };
 }
 const wait = (n) => new Promise((r) => setTimeout(r, n));
 
-test("AI đang nghĩ mà STT nghe thêm chữ rồi không chốt câu: tự trả lời lại, không im lặng mãi", async () => {
-  const { c, sent } = fakeCall();
-  c._committed("Tôi bị đau đầu");
-  c._partial("cái");
-  assert.equal(c.mode, "listening");
-  await wait(100);
-  assert.equal(sent.length, 2);
-  assert.equal(c.mode, "thinking");
+// Loa giả có đồng hồ thật và máy chủ giả: script(n, send, signal) điều khiển lần gửi thứ n.
+function fakeTalk(script) {
+  const { VoiceCall } = require("../public/voice-call.js");
+  const sent = [], said = [], modes = [], failed = [], lat = [], noop = () => {}, t0 = performance.now(), audio = Buffer.alloc(2400).toString("base64");
+  const ctx = {
+    state: "running", get currentTime() { return (performance.now() - t0) / 1000; }, close: async () => {},
+    createBuffer: (_, n, rate) => ({ duration: n / rate, getChannelData: () => new Float32Array(n) }),
+    createBufferSource() { let h; const s = { connect: noop, start(at) { h = setTimeout(() => s.onended && s.onended(), (at + s.buffer.duration) * 1000 - (performance.now() - t0)); }, stop() { clearTimeout(h); } }; return s; },
+  };
+  const post = async (_, body, signal) => {
+    sent.push(structuredClone(body.history));
+    return new Response(new ReadableStream({ start(ctl) {
+      const send = (type, text) => { if (!signal.aborted) ctl.enqueue(Buffer.from(JSON.stringify({ type, text, rate: 24000, message: "hỏng", ...(type === "sentence" ? { audio, timing: { claude: 10, tts: 10 } } : {}) }) + "\n")); };
+      signal.addEventListener("abort", () => ctl.error(new Error("abort")));
+      script(sent.length, send);
+    } }));
+  };
+  const c = new VoiceCall({ ctx, stream: { getTracks: () => [] }, session: {}, post, on: { mode: (m) => modes.push(m), message: (r, t) => r === "ai" && said.push(t), level: noop, latency: (d) => lat.push(d), fail: (m) => failed.push(m) } });
+  c.holdMs = 200; c.silentMs = 150;
+  return { c, sent, said, modes, failed, lat };
+}
+const answer = (_, send) => { send("sentence", "Một."); send("sentence", "Hai."); send("done"); };
+
+test("có thêm chữ khi AI đang nghĩ mà không chốt câu: giữ tiếng, yên lặng đủ lâu thì phát, không gửi lại", async () => {
+  const { c, sent, said, modes, lat } = fakeTalk(answer);
+  c.lastSpeech = performance.now();
+  c._committed("Tôi đang học Toán.");
+  c._partial("Toán."); // STT gửi lại chữ cuối của câu vừa chốt
+  await wait(130);
+  c._partial("Toán. Lý"); // chữ mới: tính lại từ đầu
+  await wait(150);
+  assert.deepEqual([said, c.mode], [[], "thinking"]);
+  await wait(500);
+  assert.deepEqual(said, ["Một.", "Hai."]);
+  assert.equal(sent.length, 1);
+  assert.equal(c.history.at(-1).text, "Một. Hai.");
+  assert.deepEqual(modes, ["thinking", "speaking", "listening"]);
+  assert.ok(lat[0].resend >= 250 && lat[0].other < 200, "thời gian giữ tiếng phải tính riêng"); assert.equal(lat[0].sends, 1);
   c.stop();
+});
+
+test("chữ thêm tới lúc loa đã hẹn giờ nhưng chưa kêu: vẫn giữ được tiếng và phát lại đủ câu", async () => {
+  const { c, sent, said } = fakeTalk(answer);
+  c._committed("Tôi đau đầu");
+  await wait(40);
+  assert.ok(c.sources.size > 0);
+  c._partial("cái");
+  assert.equal(c.sources.size, 0);
+  await wait(140);
+  assert.deepEqual(said, []);
+  await wait(500);
+  assert.deepEqual(said, ["Một.", "Hai."]);
+  assert.deepEqual([sent.length, c.mode], [1, "listening"]);
+  c.stop();
+});
+
+test("đang giữ tiếng mà có câu mới được chốt: bỏ câu trả lời cũ, trả lời gộp", async () => {
+  const { c, sent, said } = fakeTalk((n, send) => { send("sentence", `Trả lời ${n}.`); send("done"); });
+  c._committed("Tôi đau đầu");
+  c._partial("và tay chân");
+  await wait(100);
+  c._committed("và tay chân ê ẩm");
+  await wait(500);
+  assert.deepEqual(said, ["Trả lời 2."]);
+  assert.deepEqual(sent[1], [{ role: "user", text: "Tôi đau đầu và tay chân ê ẩm" }]);
+  assert.equal(sent.length, 2);
+  c.stop();
+});
+
+test("Claude đứng im: tự gửi lại đúng một lần, câu tới chậm sau đó vẫn được phát", async () => {
+  const { c, sent, said } = fakeTalk((n, send) => { if (n === 2) setTimeout(() => answer(n, send), 250); });
+  c._committed("Tôi đau đầu");
+  await wait(800);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], sent[0]);
+  assert.deepEqual(said, ["Một.", "Hai."]);
+  c.stop();
+});
+
+test("Claude trả lời kịp thì không gửi lại; gửi lại vì chờ lâu rồi gặp lỗi thì vẫn được thử thêm một lần", async () => {
+  const ok = fakeTalk(answer);
+  ok.c._committed("Tôi đau đầu");
+  await wait(400);
+  assert.equal(ok.sent.length, 1);
+  ok.c.stop();
+  const bad = fakeTalk((n, send) => { if (n > 1) send("error"); });
+  bad.c._committed("Tôi đau đầu");
+  await wait(400);
+  assert.equal(bad.sent.length, 3);
+  assert.deepEqual(bad.failed, ["hỏng"]);
 });
 
 test("người dùng nói tiếp thật: chờ hết câu, trả lời gộp đúng một lần", async () => {
@@ -227,9 +308,10 @@ test("tiếng đệm lẻ (Ừ, Dạ) khi AI đang nghĩ: không hủy câu tr�
   assert.equal(sent.length, 1);
   assert.deepEqual(c.history, [{ role: "user", text: "Tôi bị đau đầu" }]);
   assert.deepEqual(shown, []);
-  // Nói tiếp thật thì vẫn phải dừng lại để nghe.
+  // Nói tiếp thật thì giữ tiếng lại để nghe, và hiện chữ lên.
+  assert.equal(c.holdTimer, null);
   c._partial("ừ và tay chân nữa");
-  assert.equal(c.mode, "listening");
+  assert.ok(c.holdTimer);
   assert.deepEqual(shown, ["ừ và tay chân nữa"]);
   c.stop();
 });
@@ -255,7 +337,7 @@ test("kết thúc cuộc gọi: log có tổng kết thời gian trung bình", (
   c.stop();
   const s = out.join("\n");
   assert.match(s, /2 lượt đo được, 0 lượt không đo được, 1 lượt phải gửi lại/);
-  assert.match(s, /Trung bình 4\.00s = ElevenLabs nghe 1\.50 \+ chờ gửi lại 1\.00/);
+  assert.match(s, /Trung bình 4\.00s = ElevenLabs nghe 1\.50 \+ chờ nghe thêm hoặc gửi lại 1\.00/);
   assert.match(s, /Nhanh nhất 3\.00s, chậm nhất 5\.00s/);
 });
 
@@ -267,15 +349,6 @@ test("trả lời AI bằng một chữ (Dạ) vẫn được nhận, nhưng ch�
   assert.deepEqual(shown, []);
   c._committed("Dạ.");
   assert.deepEqual(said, ["Dạ."]);
-  assert.equal(sent.length, 1);
-  c.stop();
-});
-
-test("STT gửi lại chữ của câu vừa chốt thì không hủy câu trả lời", () => {
-  const { c, sent } = fakeCall();
-  c._committed("Tôi bị đau đầu.");
-  c._partial("tôi bị đau đầu");
-  assert.equal(c.mode, "thinking");
   assert.equal(sent.length, 1);
   c.stop();
 });
@@ -311,8 +384,9 @@ test("Haiku và Sonnet 5.5 không suy nghĩ trước, mỗi mô hình một các
   }
 });
 
-test("kết thúc cuộc gọi thì không tự trả lời lại nữa", async () => {
+test("kết thúc cuộc gọi khi đang giữ tiếng hay đang chờ Claude thì không gửi hay phát gì nữa", async () => {
   const { c, sent } = fakeCall();
+  c.silentMs = 40;
   c._committed("Tôi bị đau đầu");
   c._partial("cái");
   c.stop();
