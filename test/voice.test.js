@@ -190,7 +190,7 @@ function fakeCall() {
   const sent = [], noop = () => {};
   const post = (_, body, signal) => { sent.push(JSON.parse(JSON.stringify(body.history))); return new Promise((_, no) => signal.addEventListener("abort", () => no(new Error("abort")))); };
   const c = new VoiceCall({ ctx: { state: "running", currentTime: 0, close: async () => {} }, stream: { getTracks: () => [] }, session: {}, post, on: { mode: noop, message: noop, level: noop, latency: noop, fail: noop } });
-  c.holdMs = 40;
+  c.holdMs = c.holdNewMs = c.waitMs = c.resumeMs = 40;
   return { c, sent };
 }
 const wait = (n) => new Promise((r) => setTimeout(r, n));
@@ -213,7 +213,7 @@ function fakeTalk(script) {
     } }));
   };
   const c = new VoiceCall({ ctx, stream: { getTracks: () => [] }, session: {}, post, on: { mode: (m) => modes.push(m), message: (r, t) => r === "ai" && said.push(t), level: noop, latency: (d) => lat.push(d), fail: (m) => failed.push(m) } });
-  c.holdMs = 200; c.silentMs = 150;
+  c.holdMs = c.holdNewMs = 200; c.silentMs = 150; c.waitMs = 100;
   return { c, sent, said, modes, failed, lat };
 }
 const answer = (_, send) => { send("sentence", "Một."); send("sentence", "Hai."); send("done"); };
@@ -262,6 +262,48 @@ test("đang giữ tiếng mà có câu mới được chốt: bỏ câu trả l�
   assert.deepEqual(sent[1], [{ role: "user", text: "Tôi đau đầu và tay chân ê ẩm" }]);
   assert.equal(sent.length, 2);
   c.stop();
+});
+
+test("giữ tiếng lâu hơn khi có chữ mới, chữ lặp lại câu vừa chốt thì vẫn chờ ngắn", async () => {
+  const run = async (extra) => {
+    const { c, said } = fakeTalk(answer);
+    c.holdMs = 100; c.holdNewMs = 400;
+    c._committed("Có thể là thằng cháu của tôi.");
+    c._partial(extra);
+    await wait(280);
+    const early = said.length;
+    await wait(500);
+    assert.deepEqual(said, ["Một.", "Hai."]);
+    c.stop();
+    return early > 0;
+  };
+  assert.equal(await run("Cháu."), true);
+  assert.equal(await run("Con cò"), false);
+});
+
+test("người dùng mới Ừm để nghĩ: chờ nói tiếp rồi trả lời gộp, không nói tiếp thì vẫn trả lời", async () => {
+  const a = fakeTalk(answer);
+  a.c.waitMs = 150; a.c.resumeMs = 300;
+  a.c._committed("Ừm.");
+  await wait(60);
+  a.c._partial("Có thể"); // nói tiếp: chờ tới khi chốt câu
+  await wait(200);
+  assert.equal(a.sent.length, 0);
+  a.c._committed("Có thể là thằng cháu của tôi.");
+  assert.deepEqual(a.sent[0], [{ role: "user", text: "Ừm. Có thể là thằng cháu của tôi." }]);
+  await wait(400);
+  assert.equal(a.sent.length, 1);
+  a.c.stop();
+  const b = fakeCall();
+  b.c._committed("Ừm.");
+  assert.equal(b.sent.length, 0);
+  await wait(100);
+  assert.equal(b.sent.length, 1);
+  b.c.stop();
+  const d = fakeCall(); // kết thúc cuộc gọi lúc đang chờ
+  d.c._committed("Ừm."); d.c.stop();
+  await wait(100);
+  assert.equal(d.sent.length, 0);
 });
 
 test("Claude đứng im: tự gửi lại đúng một lần, câu tới chậm sau đó vẫn được phát", async () => {
@@ -384,6 +426,123 @@ test("Haiku và Sonnet 5.5 không suy nghĩ trước, mỗi mô hình một các
   }
 });
 
+// Loa giả: đồng hồ do test điều khiển, mỗi câu dài 1 giây. tick() chạy tới thời điểm t (giây).
+async function speakingCall(sentences) {
+  const { c, sent } = fakeCall(), started = [];
+  const ctx = c.ctx; let live = [];
+  ctx.createBuffer = (_, n, rate) => ({ duration: n / rate, getChannelData: () => new Float32Array(n) });
+  ctx.createBufferSource = () => { const s = { connect() {}, start(at) { s.at = at; live.push(s); started.push(s); }, stop() { live = live.filter((x) => x !== s); s.stopped = true; } }; return s; };
+  const enc = (o) => new TextEncoder().encode(JSON.stringify(o) + "\n"), post = c.post;
+  const audio = Buffer.alloc(2000, 1).toString("base64"); // 1000 mẫu, 1000 Hz
+  let first = true;
+  c.post = (p, body, signal) => {
+    if (!first) return post(p, body, signal);
+    first = false;
+    return Promise.resolve(new Response(new ReadableStream({ start(k) { for (const text of sentences) k.enqueue(enc({ type: "sentence", text, rate: 1000, audio })); k.enqueue(enc({ type: "done" })); k.close(); } })));
+  };
+  const tick = async (t) => {
+    ctx.currentTime = t;
+    for (const s of [...live]) if (s.at + s.buffer.duration <= t) { live = live.filter((x) => x !== s); s.onended && s.onended(); }
+    await wait(0);
+  };
+  c._committed("Chào cháu"); await wait(130); // câu đầu bắt đầu ở giây 0,1
+  assert.equal(c.mode, "speaking");
+  return { c, sent, tick, started, playing: () => live.length };
+}
+const TWO = ["Bác nhớ gọi một một năm ngay nhé.", "Bác đang ở nhà với ai ạ?"];
+
+test("tiếng ồn làm AI dừng nhầm: tự nói tiếp từ đầu câu đang dở, không ghi lặp vào lịch sử", async () => {
+  const { c, sent, tick, started, playing } = await speakingCall(TWO);
+  await tick(0.5);
+  c._partial("tiếng ti vi");
+  assert.equal(playing(), 0); assert.equal(c.mode, "listening");
+  await wait(70);
+  assert.equal(c.mode, "speaking"); assert.equal(playing(), 2);
+  assert.equal(started.length, 4);
+  await wait(130); await tick(1.7); await wait(130); await tick(9);
+  assert.equal(c.mode, "listening"); assert.equal(sent.length, 0); // không gửi thêm lượt nào
+  assert.equal(c.history.length, 2); assert.equal(c.history[1].text.split("một một năm").length, 2);
+  assert.equal(c.history[1].cut, undefined);
+  c.stop();
+});
+
+test("STT chốt câu rỗng hoặc tiếng vọng sau khi dừng nhầm: nói tiếp ngay", async () => {
+  for (const t of ["", TWO[0]]) {
+    const { c, sent, tick, playing } = await speakingCall(TWO);
+    await tick(0.5); c._partial("tiếng ti vi"); c._committed(t);
+    assert.equal(c.mode, "speaking"); assert.equal(playing(), 2); assert.equal(sent.length, 0);
+    c.stop();
+  }
+});
+
+test("ồn liên tục: chỉ dừng nhầm 2 lần mỗi lượt, nhưng câu chốt thật vẫn ngắt được", async () => {
+  const { c, sent, tick } = await speakingCall(TWO);
+  await tick(0.5);
+  for (const t of ["ti vi kêu", "ti vi kêu to"]) { c._partial(t); assert.equal(c.mode, "listening"); await wait(70); }
+  c._partial("ti vi kêu to quá"); assert.equal(c.mode, "speaking");
+  c._committed("Cháu ơi bác hỏi này"); assert.equal(sent.length, 1);
+  c.stop();
+});
+
+test("ngắt lời thật: bỏ phần còn lại và ghi câu chưa nghe hết", async () => {
+  const { c, sent, tick, playing } = await speakingCall(TWO);
+  await tick(0.5);
+  c._partial("khoan đã cháu"); c._committed("Khoan đã cháu.");
+  assert.equal(playing(), 0); assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].slice(1), [{ role: "assistant", text: TWO[0], cut: TWO[0] }, { role: "user", text: "Khoan đã cháu." }]);
+  await wait(70); assert.equal(sent.length, 1); assert.equal(c.mode, "thinking"); // không nói tiếp câu cũ
+  c.stop();
+});
+
+test("câu gần như đã nói xong thì không coi là bị ngắt", async () => {
+  const { c, sent, tick } = await speakingCall([TWO[0]]);
+  await tick(0.9); c._committed("Bác gọi rồi cháu");
+  assert.equal(sent[0][1].cut, undefined);
+  c.stop();
+});
+
+test("một chữ Thôi, Cứu là dừng ngay; chữ AI vừa nói thì chờ chốt câu", async () => {
+  for (const [t, mode] of [["Thôi", "listening"], ["Cứu!", "listening"], ["Bác", "speaking"]]) {
+    const { c, tick } = await speakingCall(TWO);
+    await tick(0.5); c._partial(t); assert.equal(c.mode, mode, t); c.stop();
+  }
+  const { isStop } = require("../public/voice-call.js");
+  assert.ok(!isStop("thôi", "Thôi bác nghỉ nhé")); assert.ok(isStop("cứu", "Bác gọi cấp cứu ngay"));
+});
+
+test("lời hưởng ứng không ngắt lời AI", async () => {
+  const { isNod } = require("../public/voice-call.js");
+  for (const t of ["Dạ vâng ạ", "Ừ đúng rồi", "Ừ đúng rồi cháu ạ", "Thế à", "Ừ, phải rồi", "Yeah, that's right"]) assert.ok(isNod(t), t);
+  for (const t of ["Không đúng", "Ừ nhưng mà", "Cháu ơi", "Thôi", "Ừ đau lắm", "Được rồi", "Ừ đúng", ""]) assert.ok(!isNod(t), t);
+  assert.ok(isNod("ừ đúng", true)); assert.ok(!isNod("ừ đau", true));
+  const { c, sent, tick, playing } = await speakingCall(TWO);
+  await tick(0.5);
+  for (const t of ["ừ", "ừ đúng", "ừ đúng rồi"]) c._partial(t);
+  c._committed("Ừ đúng rồi.");
+  assert.equal(c.mode, "speaking"); assert.equal(playing(), 2);
+  await tick(1.2); await wait(1150); await tick(9);
+  assert.equal(c.mode, "listening"); assert.equal(sent.length, 0); // hưởng ứng câu kể, không phải trả lời câu hỏi sau đó
+  c.stop();
+});
+
+test("đáp ngắn trong lúc AI đang hỏi: AI hỏi xong rồi nhận làm câu trả lời", async () => {
+  const { c, sent, tick } = await speakingCall(["Bác ăn cơm rồi phải không ạ?"]);
+  await tick(0.5); c._committed("Dạ đúng rồi.");
+  assert.equal(c.mode, "speaking"); assert.equal(sent.length, 0);
+  await tick(2);
+  assert.equal(sent.length, 1); assert.equal(sent[0].at(-1).text, "Dạ đúng rồi."); assert.equal(sent[0][1].cut, undefined);
+  c.stop();
+});
+
+test("Claude được báo câu nào bị ngắt, ghi chú nằm ở lời người dùng", () => {
+  const { toClaudeMessages } = require("../voice-pipeline.js");
+  const h = [{ role: "user", text: "Chào" }, { role: "assistant", text: "A. B.", cut: "B." }, { role: "user", text: "Khoan" }, { role: "assistant", text: "Dạ" }, { role: "user", text: "Ừ" }];
+  const m = toClaudeMessages(h, "vi");
+  assert.equal(m[1].content, "A. B."); assert.match(m[2].content, /^\(Vừa ngắt lời .*"B\.".*\) Khoan$/); assert.equal(m[4].content, "Ừ");
+  assert.match(toClaudeMessages(h, "en")[2].content, /^\(Interrupted/);
+  assert.equal(toClaudeMessages([{ role: "assistant", text: "A", cut: { x: 1 } }, { role: "user", text: "B" }]).at(-1).content, "B");
+});
+
 test("kết thúc cuộc gọi khi đang giữ tiếng hay đang chờ Claude thì không gửi hay phát gì nữa", async () => {
   const { c, sent } = fakeCall();
   c.silentMs = 40;
@@ -480,4 +639,13 @@ test("trình duyệt phát các mẩu nối liền nhau, mỗi câu chỉ ghi ch
   assert.equal(c.mode, "speaking");
   srcs.forEach((s) => s.done());
   assert.equal(c.mode, "listening");
+});
+
+test("lời dặn: mặc định xưng cháu gọi bác, và đổi theo cách người nói tự xưng", () => {
+  const { buildSystemPrompt } = require("../prompts.js");
+  const p = buildSystemPrompt({ lang: "vi", personaName: "Mai", address: "bác", region: "bac" });
+  assert.match(p, /Mặc định: xưng "cháu", gọi người đối diện là "bác"/);
+  assert.match(p, /họ xưng "anh" thì gọi là "anh"/);
+  assert.doesNotMatch(p, /Giữ cách xưng hô này suốt|Luôn gọi đúng là/); // không được mâu thuẫn với việc đổi xưng hô
+  assert.doesNotMatch(p, /undefined/);
 });
