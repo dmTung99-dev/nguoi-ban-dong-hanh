@@ -1,5 +1,6 @@
 // Điều khiển một cuộc trò chuyện: micro → STT của ElevenLabs → /api/voice-turn → phát từng câu trả lời.
 (function (root) {
+  const chars = (s) => String(s).trim().normalize("NFC").length; // tính cả dấu cách và dấu câu, như cách ElevenLabs tính tiền
   const words = (s) => (String(s).toLowerCase().normalize("NFC").match(/[\p{L}\p{N}]+/gu) || []);
 
   // Micro có thể nghe lại chính tiếng AI từ loa. Coi là tiếng vọng nếu phần lớn cụm từ nghe được nằm đúng thứ tự trong lời AI.
@@ -45,6 +46,7 @@
       this.sends = 0; // số lần gửi máy chủ cho câu hiện tại, lớn hơn 1 là đã bị hủy rồi gửi lại
       this.sttRetries = 0; this.started = false;
       this.heard = ""; // câu vừa chốt
+      this.metric = null; // số đo của lượt đang trả lời, chưa báo về máy chủ
       this.stats = { turns: [], missed: 0, resent: 0, fillers: 0 }; // tổng kết cuộc gọi, ghi log khi kết thúc
       this.resumeMs = 2500; this.resumeTimer = null;
       // Chỉ dùng cho log: lần cuối có diễn biến, lần cuối STT trả chữ, câu đang nghe dở, số khung 100 ms có tiếng mà STT chưa trả chữ.
@@ -217,6 +219,7 @@
     _mode(m) { if (this.mode !== m) { if (this.mode === "speaking") this.quietAt = performance.now(); log(`Trạng thái: ${this.mode} → ${m}`); this._touch(); this.mode = m; this.on.mode(m); } }
     _cut(why) {
       if (why) log(`Dừng lượt #${this.turnId}:`, why);
+      this._report();
       clearTimeout(this.resumeTimer);
       this.turnId++;
       if (this.turnAbort) { this.turnAbort.abort(); this.turnAbort = null; }
@@ -228,7 +231,7 @@
       this._cut();
       const id = this.turnId, abort = (this.turnAbort = new AbortController());
       const live = () => id === this.turnId && !this.closed;
-      const turn = { left: 0, done: false, played: 0, message: null, sentAt: performance.now(), timing: null };
+      const turn = { left: 0, done: false, played: 0, message: null, sentAt: performance.now(), timing: null, firstChars: 0, replyChars: 0 };
       const settle = () => { if (live() && turn.done && !turn.left) this._mode("listening"); };
       this.said = ""; this.sends++;
       this._mode("thinking");
@@ -252,6 +255,7 @@
             if (d.type === "sentence") {
               log(`Lượt #${id}: có âm thanh sau ${ms()}: "${d.text}"`);
               turn.timing = turn.timing || d.timing;
+              const n = chars(d.text); turn.firstChars ||= n; turn.replyChars += n;
               sentence = { text: d.text, rate: d.rate, begun: false };
               this._play(d.audio, sentence, turn, live, settle);
             } else if (d.type === "audio") this._play(d.audio, sentence, turn, live, settle);
@@ -269,6 +273,7 @@
       }
       if (!live()) return;
       turn.done = true;
+      if (this.metric) this._report();
       if (error && !turn.played && !turn.left) {
         if (!retry) return void this._turn(true);
         return this._fail(error.trim());
@@ -279,13 +284,26 @@
     _latency(turn) {
       const end = this.speechEnd, { claude = 0, tts = 0 } = turn.timing || {};
       this.speechEnd = 0;
+      const last = this.history[this.history.length - 1];
+      this.metric = { turn, at: performance.now(), d: null, heardChars: chars(last && last.role === "user" ? last.text : "") };
+      if (turn.done) queueMicrotask(() => this._report()); // đã nhận đủ câu trả lời trước khi loa kịp phát
       if (!end) { this.stats.missed++; log("Độ trễ: không đo được lượt này"); return this.on.latency(null); }
       const total = performance.now() - end, stt = Math.max(0, this.commitAt - end), resend = Math.max(0, turn.sentAt - this.commitAt);
       const d = { total, stt, resend, claude, tts, other: Math.max(0, total - stt - resend - claude - tts), sends: this.sends };
+      this.metric.d = d;
       this.stats.turns.push(d); if (d.sends > 1) this.stats.resent++;
       const r = Math.round;
       log(`Độ trễ ${r(total)} ms = ElevenLabs nghe ${r(stt)} + chờ gửi lại ${r(resend)} + Claude ${r(claude)} + ElevenLabs đọc ${r(tts)} + mạng và đệm ${r(d.other)}`);
       this.on.latency(d);
+    }
+    // Báo số đo của lượt về máy chủ. Chờ nhận đủ câu trả lời (hoặc bị ngắt) mới báo, để biết AI đã viết bao nhiêu ký tự.
+    _report() {
+      const m = this.metric;
+      this.metric = null;
+      if (!m || !this.on.metric) return;
+      const { firstChars, replyChars } = m.turn;
+      log(`Số ký tự: người dùng nói ${m.heardChars}, AI trả lời ${replyChars} (câu đầu ${firstChars})`);
+      this.on.metric({ ...m.d, heardChars: m.heardChars, firstChars, replyChars, ago: performance.now() - m.at });
     }
     // Phát một mẩu âm thanh nối ngay sau mẩu trước. Mẩu đầu tiên chờ thêm 0,1 giây để mạng chập chờn không làm ngắt tiếng.
     _play(audio, sentence, turn, live, settle) {

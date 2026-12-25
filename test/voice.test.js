@@ -92,14 +92,14 @@ test("ghi thời gian từng lượt ra CSV, không ghi nội dung, chặn dữ 
     const { callId } = await (await post("/api/voice-session", { region: "nam" })).json();
     assert.match(callId, /^\d{8}-\d{6}-[0-9a-f]{4}$/);
     const send = (o) => post("/api/voice-metric", { callId, region: "nam", history: [{ role: "user", text: "BÍ MẬT" }], ...o });
-    await send({ turn: 1, metric: { total: 5000.4, stt: 1000, resend: 2500, claude: 900, tts: 300, other: 300.4, sends: 2 } });
+    await send({ turn: 1, metric: { total: 5000.4, stt: 1000, resend: 2500, claude: 900, tts: 300, other: 300.4, sends: 2, heardChars: 40, firstChars: 25, replyChars: 90, ago: 800 } });
     await send({ turn: 2, metric: null });
     await send({ turn: 3, metric: { total: "=1+1", stt: -5 } });
     assert.equal((await send({ turn: 1, callId: "a,b" })).status, 400);
     const out = fs.readFileSync(file, "utf8"), rows = out.trim().split("\n").map((l) => l.split(","));
     assert.equal(rows.length, 4);
-    assert.ok(rows.every((r) => r.length === 15));
-    assert.deepEqual(rows[1].slice(2), [callId, "1", "nam", "claude-haiku-5-5", "5000", "1000", "300", "1300", "900", "2500", "300", "2", V.TTS_MODEL]);
+    assert.ok(rows.every((r) => r.length === 18));
+    assert.deepEqual(rows[1].slice(2), [callId, "1", "nam", "claude-haiku-5-5", "5000", "1000", "300", "1300", "900", "2500", "300", "2", V.TTS_MODEL, "40", "25", "90"]);
     assert.deepEqual(rows[2].slice(6, 14), Array(8).fill(""));
     assert.deepEqual(rows[3].slice(6, 14), Array(8).fill(""));
     assert.ok(!out.includes("BÍ MẬT"));
@@ -232,6 +232,19 @@ test("tiếng đệm lẻ (Ừ, Dạ) khi AI đang nghĩ: không hủy câu tr�
   assert.equal(c.mode, "listening");
   assert.deepEqual(shown, ["ừ và tay chân nữa"]);
   c.stop();
+});
+
+test("báo số ký tự mỗi lượt: chờ nhận đủ câu trả lời, bị ngắt thì báo phần đã nhận, mỗi lượt báo một lần", () => {
+  const { c } = fakeCall(), got = [];
+  c.on.metric = (m) => got.push(m);
+  c._committed("Tôi đau đầu.");
+  const turn = { sentAt: 0, timing: null, done: false, firstChars: 9, replyChars: 9 };
+  c._latency(turn);
+  assert.equal(got.length, 0);
+  turn.replyChars = 30;
+  c.stop();
+  assert.equal(got.length, 1);
+  assert.deepEqual([got[0].heardChars, got[0].firstChars, got[0].replyChars], [12, 9, 30]);
 });
 
 test("kết thúc cuộc gọi: log có tổng kết thời gian trung bình", (t) => {

@@ -511,7 +511,7 @@
     setState("connecting", t().connecting);
     const base = { lang, name: nameInput.value.trim(), address: getAddress(), region: getRegion(), brain: getBrain() };
     const post = (path, extra, signal) => fetch(path, {
-      method: "POST", signal,
+      method: "POST", signal, keepalive: path === "/api/voice-metric", // đóng trang vẫn kịp ghi lượt cuối
       headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({ ...base, ...extra }),
     });
@@ -540,8 +540,8 @@
           caption: setCaption,
           latency(d) {
             lat.last = d; if (d) lat.list.push(d.total); renderLatency();
-            post("/api/voice-metric", { callId: session.callId, turn: ++turnNo, metric: d }).catch(() => {}); // lưu để làm báo cáo
           },
+          metric(m) { post("/api/voice-metric", { callId: session.callId, turn: ++turnNo, metric: m }).catch(() => {}); }, // lưu để làm báo cáo
           level(db) { micDb = db; },
           fail(message) { cleanup(); showEnd(t().lostTitle, (message ? message + " " : "") + t().lostText); },
         },

@@ -405,20 +405,20 @@ async function handleVoiceSession(req, res) {
 const two = (n) => String(n).padStart(2, "0");
 const day = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 const callId = (d = new Date()) => `${day(d).replace(/-/g, "")}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}-${crypto.randomBytes(2).toString("hex")}`;
-const TURN_HEADER = "Ngày,Giờ AI bắt đầu nói,Cuộc gọi,Lượt,Miền,Mô hình,Tổng (ms),ElevenLabs nghe và chốt câu (ms),ElevenLabs đọc (ms),Tổng ElevenLabs (ms),Claude (ms),Chờ gửi lại (ms),Mạng và đệm (ms),Số lần gửi,Mô hình đọc\n";
+const TURN_HEADER = "Ngày,Giờ AI bắt đầu nói,Cuộc gọi,Lượt,Miền,Mô hình,Tổng (ms),ElevenLabs nghe và chốt câu (ms),ElevenLabs đọc (ms),Tổng ElevenLabs (ms),Claude (ms),Chờ gửi lại (ms),Mạng và đệm (ms),Số lần gửi,Mô hình đọc,Ký tự người dùng nói,Ký tự AI câu đầu,Ký tự AI trả lời\n";
 async function handleVoiceMetric(req, res) {
   const v = await voiceRequest(req, res);
   if (!v) return;
   if (!v.callId || !v.turn) return sendJson(res, 400, { error: "bad_request" });
   const m = v.metric && typeof v.metric === "object" ? v.metric : null; // null: lượt này không đo được
   const num = (x) => (m && Number.isFinite(x) && x >= 0 && x < 600_000 ? Math.round(x) : "");
-  const [total, stt, resend, claude, tts, other, sends] = ["total", "stt", "resend", "claude", "tts", "other", "sends"].map((k) => num(m && m[k]));
+  const [total, stt, resend, claude, tts, other, sends, heard, first, reply, ago] = ["total", "stt", "resend", "claude", "tts", "other", "sends", "heardChars", "firstChars", "replyChars", "ago"].map((k) => num(m && m[k]));
   const eleven = stt === "" || tts === "" ? "" : stt + tts;
-  console.log(`[Cuộc ${v.callId}] Lượt ${v.turn}: ` + (total === "" ? "không đo được" : `${total}ms = ElevenLabs ${eleven} (nghe ${stt}, đọc ${tts}) + Claude ${claude} + mạng và đệm ${other}${sends > 1 ? ` + chờ gửi lại ${resend} (gửi ${sends} lần)` : ""}`));
+  console.log(`[Cuộc ${v.callId}] Lượt ${v.turn}: ` + (total === "" ? "không đo được" : `${total}ms = ElevenLabs ${eleven} (nghe ${stt}, đọc ${tts}) + Claude ${claude} + mạng và đệm ${other}${sends > 1 ? ` + chờ gửi lại ${resend} (gửi ${sends} lần)` : ""}`) + (heard === "" ? "" : `. Ký tự: nghe ${heard}, trả lời ${reply} (câu đầu ${first})`));
   const file = process.env.TURN_REPORT_FILE;
   if (file) {
-    const d = new Date(), time = d.toTimeString().slice(0, 8);
-    const row = [day(d), time, v.callId, v.turn, v.lang === "en" ? "en" : v.region, voice.LLMS[v.brain], total, stt, tts, eleven, claude, resend, other, sends, voice.TTS_MODEL].join(",") + "\n";
+    const d = new Date(Date.now() - (ago || 0)), time = d.toTimeString().slice(0, 8);
+    const row = [day(d), time, v.callId, v.turn, v.lang === "en" ? "en" : v.region, voice.LLMS[v.brain], total, stt, tts, eleven, claude, resend, other, sends, voice.TTS_MODEL, heard, first, reply].join(",") + "\n";
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       // BOM ở đầu file để Excel đọc đúng tiếng Việt.
