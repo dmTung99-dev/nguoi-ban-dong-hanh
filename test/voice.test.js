@@ -281,6 +281,53 @@ test("giữ tiếng lâu hơn khi có chữ mới, chữ lặp lại câu vừa 
   assert.equal(await run("Con cò"), false);
 });
 
+test("STT chậm chốt câu: gộp chữ đang nghe rồi hỏi lại, không phát câu trả lời cũ; chốt sau đó thì không hỏi lặp", async () => {
+  const start = async () => {
+    const f = fakeTalk((n, send) => { send("sentence", `Trả lời ${n}.`); if (n < 2) return send("done"); setTimeout(() => { send("sentence", "Hết."); send("done"); }, 60); });
+    f.c.holdNewMs = 80;
+    f.c._committed("Câu chuyện.");
+    f.c._partial("Về những loài vật.");
+    await wait(110);
+    return f;
+  };
+  const a = await start();
+  assert.deepEqual(a.sent.map((h) => h[0].text), ["Câu chuyện.", "Câu chuyện. Về những loài vật."]);
+  a.c._committed("Về những loài vật."); // chốt đúng chữ đã hỏi: không gửi lại
+  await wait(400);
+  assert.deepEqual([a.sent.length, a.said], [2, ["Trả lời 2.", "Hết."]]);
+  a.c.stop();
+  const b = await start();
+  b.c._committed("Về những loài chim ở quê."); // chốt khác chữ tạm: thay chữ tạm, không lặp
+  assert.equal(b.sent[2][0].text, "Câu chuyện. Về những loài chim ở quê.");
+  b.c.stop();
+  const d = await start();
+  await wait(130); // AI đang nói
+  assert.equal(d.c.mode, "speaking");
+  d.c._partial("Về những loài vật. Dạ."); // chữ đã hỏi rồi: không ngắt lời AI
+  assert.equal(d.c.mode, "speaking");
+  d.c._partial("Về những loài vật nha, kể về con mèo"); // nói tiếp thật: vẫn ngắt được
+  assert.equal(d.c.mode, "listening");
+  d.c.stop();
+});
+
+test("gộp chữ chưa chốt: một chữ lẻ thì bỏ qua, tiếng ồn nói mãi thì chỉ gộp 2 lần rồi trả lời", async () => {
+  const { c, sent, said } = fakeTalk(answer);
+  c.holdMs = c.holdNewMs = 60;
+  c._committed("Tôi đi chợ về.");
+  c._partial("Đúng.");
+  await wait(450);
+  assert.deepEqual([sent.length, said.length], [1, 2]);
+  c.stop();
+  const b = fakeTalk((n, send) => setTimeout(() => answer(n, send), 40));
+  b.c.holdMs = b.c.holdNewMs = 30;
+  b.c._committed("Tôi đi chợ về.");
+  for (const x of ["anh ơi", "anh ơi ăn cơm", "anh ơi ăn cơm chưa vậy", "anh ơi ăn cơm chưa vậy mở cửa ra"]) { b.c._partial(x); await wait(45); }
+  await wait(300);
+  assert.equal(b.sent.length, 3);
+  assert.ok(b.said.length > 0);
+  b.c.stop();
+});
+
 test("người dùng mới Ừm để nghĩ: chờ nói tiếp rồi trả lời gộp, không nói tiếp thì vẫn trả lời", async () => {
   const a = fakeTalk(answer);
   a.c.waitMs = 150; a.c.resumeMs = 300;
@@ -578,13 +625,16 @@ test("lời dặn có giờ Việt Nam dù máy chủ chạy giờ quốc tế",
   assert.match(buildSystemPrompt({ lang: "vi", personaName: "Mai", address: "bác", region: "nam" }), /Bây giờ ở Việt Nam là \d+ giờ/);
 });
 
-test("lời dặn kể chuyện: có cốt truyện, đủ lời ru và bài của đúng miền đứng đầu", () => {
+test("lời dặn kể chuyện: không soạn sẵn chuyện nào, hỏi thích gì trước; đủ lời ru và bài của đúng miền đứng đầu", () => {
   const { buildSystemPrompt } = require("../prompts.js");
   const p = (region) => buildSystemPrompt({ lang: "vi", personaName: "Mai", address: "bác", region });
-  for (const x of ["Cây khế:", "Cóc kiện trời:", "Ầu ơ, ví dầu", "Ru em em ngủ", "Con cò mà đi ăn đêm"]) assert.ok(p("trung").includes(x), x);
+  for (const x of ["Cây khế", "cây khế", "Cóc kiện trời", "Rùa và thỏ", "Lang Liêu"]) assert.ok(!p("trung").includes(x), x);
+  for (const x of ["thích nghe chuyện về gì", "cháu tự chọn một chuyện", "Đi qua nhà bạn", "Ầu ơ, ví dầu", "Ru em em ngủ", "Con cò mà đi ăn đêm"]) assert.ok(p("trung").includes(x), x);
   assert.ok(p("trung").indexOf("Ru em em ngủ") < p("trung").indexOf("Ầu ơ, ví dầu"));
   assert.ok(p("nam").indexOf("Ầu ơ, ví dầu") < p("nam").indexOf("Ru em em ngủ"));
   assert.ok(!/undefined|\$\{/.test(p("bac") + p("trung")));
+  assert.ok(new Set(Array.from({ length: 60 }, (_, i) => buildSystemPrompt({ lang: "vi", address: "bác", callId: "cuoc-" + i }).match(/thử đề tài "(.+?)"/)[1])).size > 3); // mỗi cuộc một đề tài
+  assert.equal(buildSystemPrompt({ lang: "vi", address: "bác", callId: "x" }), buildSystemPrompt({ lang: "vi", address: "bác", callId: "x" })); // trong một cuộc thì giữ nguyên để dùng lại cache
 });
 
 test("lời dặn sửa từ phiên 9 và 10: ai kể cho ai, câu ca dao, gọi cháu, roi vọt, chữ lạ", () => {
@@ -655,4 +705,18 @@ test("lời dặn: mặc định xưng cháu gọi bác, và đổi theo cách n
   assert.match(p, /họ xưng "anh" thì gọi là "anh"/);
   assert.doesNotMatch(p, /Giữ cách xưng hô này suốt|Luôn gọi đúng là/); // không được mâu thuẫn với việc đổi xưng hô
   assert.doesNotMatch(p, /undefined/);
+});
+
+test('nghe nhầm "cô" thành "tôi" sau khi AI mời nghe kể chuyện: sửa lại trước khi gửi cho Claude', () => {
+  const { toClaudeMessages } = require("../voice-pipeline.js");
+  const heard = (ai, user, lang = "vi") => toClaudeMessages([{ role: "agent", text: ai }, { role: "user", text: user }], lang).at(-1).content;
+  const say = "À, tôi có thể kể một câu chuyện bầy cừu và con sói.";
+  for (const ai of ["Dạ, bác có muốn nghe cháu kể chuyện không ạ?", "Để cháu kể chuyện cho bác nghe nhé?", "Dạ, bác thích nghe chuyện về gì ạ?"])
+    assert.equal(heard(ai, say), "À, cháu có thể kể cho tôi nghe một câu chuyện bầy cừu và con sói.", ai);
+  assert.equal(heard("Bác có muốn nghe cháu kể chuyện không ạ?", "Tôi có thể kể chuyện vui."), "Cháu có thể kể cho tôi nghe chuyện vui.");
+  assert.equal(heard("Anh có muốn nghe em kể chuyện không ạ?", "Tôi có thể kể chuyện vui."), "Em có thể kể cho tôi nghe chuyện vui.");
+  // Người dùng muốn tự kể thật: giữ nguyên
+  for (const ai of ["Bác kể cháu nghe chuyện hồi nhỏ ở quê nhé.", "Bác có chuyện gì vui kể cho cháu nghe không ạ?", "Hôm nay bác thấy trong người thế nào ạ?"])
+    assert.equal(heard(ai, say), say, ai);
+  assert.equal(heard("Bác có muốn nghe cháu kể chuyện không ạ?", "Để tôi kể cho cô nghe."), "Để tôi kể cho cô nghe.");
 });
