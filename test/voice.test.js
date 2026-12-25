@@ -166,7 +166,7 @@ test("dữ liệu lịch sử hỏng không làm sập máy chủ", async () => 
 });
 
 test("Netlify: gửi dần từng câu và giữ query string", async () => {
-  const { default: fn } = await import("../netlify/functions/api.mjs");
+  const { default: fn } = await import("../netlify/functions/api.js");
   const r = await fn(new Request("http://x/.netlify/functions/api/voice-turn", { method: "POST", headers: { "x-access-code": "abc" }, body: JSON.stringify({ history: hello }) }));
   const l = await lines(r);
   assert.equal(l.length, 3);
