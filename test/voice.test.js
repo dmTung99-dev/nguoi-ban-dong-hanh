@@ -419,6 +419,15 @@ test("lời dặn có giờ Việt Nam dù máy chủ chạy giờ quốc tế",
   assert.match(buildSystemPrompt({ lang: "vi", personaName: "Mai", address: "bác", region: "nam" }), /Bây giờ ở Việt Nam là \d+ giờ/);
 });
 
+test("lời dặn kể chuyện: có cốt truyện, đủ lời ru và bài của đúng miền đứng đầu", () => {
+  const { buildSystemPrompt } = require("../prompts.js");
+  const p = (region) => buildSystemPrompt({ lang: "vi", personaName: "Mai", address: "bác", region });
+  for (const x of ["Cây khế:", "Cóc kiện trời:", "Ầu ơ, ví dầu", "Ru em em ngủ", "Con cò mà đi ăn đêm"]) assert.ok(p("trung").includes(x), x);
+  assert.ok(p("trung").indexOf("Ru em em ngủ") < p("trung").indexOf("Ầu ơ, ví dầu"));
+  assert.ok(p("nam").indexOf("Ầu ơ, ví dầu") < p("nam").indexOf("Ru em em ngủ"));
+  assert.ok(!/undefined|\$\{/.test(p("bac") + p("trung")));
+});
+
 test("hiện chữ đang nghe ngay trên màn hình, bỏ qua tiếng vọng khi AI đang nói", () => {
   const { c } = fakeCall();
   const shown = [];
