@@ -720,3 +720,19 @@ test('nghe nhầm "cô" thành "tôi" sau khi AI mời nghe kể chuyện: sửa
     assert.equal(heard(ai, say), say, ai);
   assert.equal(heard("Bác có muốn nghe cháu kể chuyện không ạ?", "Để tôi kể cho cô nghe."), "Để tôi kể cho cô nghe.");
 });
+
+test("người nói tự xưng anh, chị: nhắc xưng em, chỉ gắn vào đúng tin đó, không nhắc khi là người khác", () => {
+  const { toClaudeMessages } = require("../voice-pipeline.js");
+  const list = [{ role: "user", text: "Anh muốn nghe thơ." }, { role: "agent", text: "Dạ, anh nghe nhé." }, { role: "user", text: "Thanh long ngon." }];
+  assert.deepEqual(toClaudeMessages(list, "vi").map((m) => m.content), ['Anh muốn nghe thơ. (Gọi "anh", xưng "em".)', "Dạ, anh nghe nhé.", "Thanh long ngon."]);
+  assert.equal(toClaudeMessages(list, "en")[0].content, "Anh muốn nghe thơ.");
+  const noted = (text) => / \(Gọi /.test(toClaudeMessages([{ role: "user", text }], "vi")[0].content);
+  for (const x of ["Ờ, anh muốn, anh muốn nghe một cái tin tức", "Chị đau ngực quá.", "Thế kể cho anh một cái chuyện"]) assert.ok(noted(x), x);
+  for (const x of ["Anh nhà tôi mới đi câu về.", "Anh Ba mới qua chơi.", "Chị ấy khỏe rồi.", "Mấy anh em ngồi chơi.", "Nhớ anh hai quá.", "Tôi gọi cho anh rồi.", "Kể chuyện hai anh em đi."]) assert.ok(!noted(x), x);
+});
+
+test("lời dặn sửa từ phiên 12: xin chuyện mới thì bỏ chuyện cũ, kể đủ, đổi xưng hô cả hai chữ", () => {
+  const { buildSystemPrompt } = require("../prompts.js");
+  const p = buildSystemPrompt({ lang: "vi", personaName: "Mai", address: "bác", region: "trung" });
+  for (const x of ["bỏ hẳn chuyện cũ", "Chuyện vui cũng phải có đoạn kết", "Đổi thì đổi cả hai chữ cùng lúc"]) assert.ok(p.includes(x), x);
+});

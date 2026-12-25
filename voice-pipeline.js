@@ -184,6 +184,16 @@ const fixMisheard = (text, before) => {
   return text.replace(/(^|[^\p{L}])(t)ôi có thể kể(?! cho)/giu, (_, lead, t) => `${lead}${t === "T" ? self[0].toUpperCase() + self.slice(1) : self} có thể kể cho tôi nghe`);
 };
 
+// Haiku hay đổi được nửa chừng: gọi "anh" mà vẫn xưng "cháu". Nhắc thật ngắn ngay cạnh lời người nói tự xưng "anh", "chị" thì nó mới đổi đủ.
+// Chỉ nhắc khi khá chắc là tự xưng: không phải "anh nhà", "chị ấy", "anh Ba", "các anh", và trong câu không có "tôi", "bác", "ông", "bà"… Không chắc thì thôi, đã có lời dặn lo.
+// Ghi chú gắn cố định vào đúng tin đó, nên các lượt sau vẫn dùng lại được cache.
+const OTHER_SELF = /(?<!\p{L})(tôi|tui|mình|bác|ông|bà|cô|chú)(?!\p{L})/iu;
+const SELF_ELDER = /(?<!\p{L})(?<!(?:các|mấy|hai|ba|những|người|cái|ông|thằng|con|với|của|nhờ|gặp|nhớ|thương) )([Aa]nh|[Cc]hị)(?= \p{Ll})(?! (?:nhà|ấy|em|kia|đó|hàng|họ|gái|trai|cả|hai|ba|tư|năm|sáu|bảy|tám|chín|út|bạn|chồng|vợ|dâu|rể|ta|chàng|hùng)(?!\p{L}))/u;
+const elderNote = (text) => {
+  const m = !OTHER_SELF.test(text) && text.match(SELF_ELDER);
+  return m ? ` (Gọi "${m[1].toLowerCase()}", xưng "em".)` : "";
+};
+
 // Lịch sử từ trình duyệt → messages của Claude. Tin đầu tiên phải là của người dùng, mà AI lại là bên chào trước.
 // Tin của AI có `cut` (câu đang nói thì bị ngắt): ghi chú vào đầu lời người dùng ngay sau đó, để AI không bắt chước mà đọc ghi chú thành tiếng.
 function toClaudeMessages(history, lang) {
@@ -202,7 +212,7 @@ function toClaudeMessages(history, lang) {
   const list = (Array.isArray(history) ? history : [])
     .filter((m) => m && typeof m.text === "string" && m.text.trim())
     .slice(-MAX_HISTORY)
-    .map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: note(m, hear(m).slice(0, MAX_TURN_CHARS)) }));
+    .map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: note(m, hear(m).slice(0, MAX_TURN_CHARS)) + (m.role === "user" && lang !== "en" ? elderNote(m.text) : "") }));
   if (list.length && list[0].role === "assistant") list.unshift({ role: "user", content: "(Bắt đầu cuộc trò chuyện)" });
   return list;
 }
