@@ -1,4 +1,5 @@
 // Điểm vào cho Netlify: các yêu cầu /api/... được chuyển tới đây (xem netlify.toml).
+// Giữ đuôi .js, đừng đổi sang .mjs: với .mjs Netlify không đóng gói undici và @anthropic-ai/sdk, mọi /api/... sẽ báo 502.
 // Dùng dạng Request/Response để gửi dần từng câu trả lời (streaming) cho trang /voice.
 import server from "../../server.js";
 
