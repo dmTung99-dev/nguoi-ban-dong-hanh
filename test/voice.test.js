@@ -587,6 +587,13 @@ test("lời dặn kể chuyện: có cốt truyện, đủ lời ru và bài c�
   assert.ok(!/undefined|\$\{/.test(p("bac") + p("trung")));
 });
 
+test("lời dặn sửa từ phiên 9 và 10: ai kể cho ai, câu ca dao, gọi cháu, roi vọt, chữ lạ", () => {
+  const { buildSystemPrompt } = require("../prompts.js");
+  const p = buildSystemPrompt({ lang: "vi", personaName: "Mai", address: "chị", region: "trung" });
+  for (const x of ["Phân biệt ai kể cho ai. Em vừa mời chị", "bay từ cửa phủ bay ra cánh đồng", "không tự thêm nội, ngoại", "dùng roi", "Nằm mì", "Có ghi chú bị ngắt lời"]) assert.ok(p.includes(x), x);
+  assert.ok(!/undefined|\$\{/.test(p + buildSystemPrompt({ lang: "en", personaName: "Mai" })));
+});
+
 test("hiện chữ đang nghe ngay trên màn hình, bỏ qua tiếng vọng khi AI đang nói", () => {
   const { c } = fakeCall();
   const shown = [];
